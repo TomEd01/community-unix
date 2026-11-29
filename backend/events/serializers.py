@@ -1,25 +1,47 @@
 from rest_framework import serializers
 
-class SubeventoModalSerializer(serializers.Serializer):
-    """Valida cada subevento añadido desde el modal 'Añadir subevento'."""
+def normalizar_tipo_actividad(valor):
+    if not isinstance(valor, str):
+        return valor
+    limpio = valor.strip().lower().replace('ó', 'o')
+    if limpio == 'foro':
+        return 'exposicion'
+    return limpio
+
+class SubeventoSerializer(serializers.Serializer):
+    """Misma estructura que una actividad general para crear subeventos junto al Macro Evento."""
     titulo = serializers.CharField(max_length=160, required=True)
     descripcion = serializers.CharField(required=False, allow_blank=True, default='')
-    lugar = serializers.CharField(max_length=200, required=False, allow_blank=True, allow_null=True)
-    tipo = serializers.ChoiceField(
-        choices=['curso', 'exposicion', 'taller'],
-        default='exposicion'
+    tipo = serializers.ChoiceField(choices=['curso', 'exposicion', 'taller'], default='taller')
+    estado = serializers.ChoiceField(
+        choices=['borrador', 'reclutando', 'publicado', 'finalizado'],
+        required=False
     )
+    fecha_inicio = serializers.DateTimeField(required=False, allow_null=True)
+    fecha_fin = serializers.DateTimeField(required=False, allow_null=True)
+    lugar = serializers.CharField(max_length=200, required=False, allow_blank=True, allow_null=True)
+    latitud_actividad = serializers.FloatField(required=False, allow_null=True)
+    longitud_actividad = serializers.FloatField(required=False, allow_null=True)
+    radio_geocerca_m = serializers.IntegerField(required=False, min_value=5, max_value=1000, default=50)
     cupo_ilimitado = serializers.BooleanField(required=False, default=False)
     cupo_maximo = serializers.IntegerField(required=False, allow_null=True, min_value=1, default=30)
+    instructor_id = serializers.IntegerField(required=False, allow_null=True)
     puntos_xp = serializers.IntegerField(required=False, min_value=1, default=10)
 
     def to_internal_value(self, data):
         mutable = data.copy() if hasattr(data, 'copy') else dict(data)
-        if 'tipo' in mutable and isinstance(mutable['tipo'], str):
-            # Normalizo tildes y mayúsculas ('Exposición' -> 'exposicion')
-            limpio = mutable['tipo'].strip().lower().replace('ó', 'o')
-            mutable['tipo'] = limpio
+        if 'tipo' in mutable:
+            mutable['tipo'] = normalizar_tipo_actividad(mutable['tipo'])
+        if 'estado' in mutable and isinstance(mutable['estado'], str):
+            mutable['estado'] = mutable['estado'].strip().lower()
         return super().to_internal_value(mutable)
+
+    def validate(self, attrs):
+        if attrs.get('tipo') == 'curso' and attrs.get('estado') == 'reclutando':
+            raise serializers.ValidationError({
+                "estado": "Los cursos no pueden tener estado 'reclutando'."
+            })
+        return attrs
 
 class SuperAdminMacroEventoSerializer(serializers.Serializer):
     """Valida la creación y edición de un Macro Evento (y sus subeventos opcionales)."""
