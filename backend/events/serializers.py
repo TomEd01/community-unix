@@ -44,17 +44,16 @@ class SubeventoSerializer(serializers.Serializer):
         return attrs
 
 class SuperAdminMacroEventoSerializer(serializers.Serializer):
-    """Valida la creación y edición de un Macro Evento (y sus subeventos opcionales)."""
+    """Valida creación y edición de un Evento (sin estado 'reclutando')."""
     titulo = serializers.CharField(max_length=160, required=True)
     descripcion = serializers.CharField(required=False, allow_blank=True, default='')
     estado = serializers.ChoiceField(
-        choices=['borrador', 'reclutando', 'publicado', 'finalizado'],
+        choices=['borrador', 'publicado', 'finalizado'],
         default='borrador'
     )
     fecha_inicio = serializers.DateTimeField(required=False, allow_null=True)
     fecha_fin = serializers.DateTimeField(required=False, allow_null=True)
-    # Lista opcional que envía el modal 'Añadir subevento'
-    subeventos = SubeventoModalSerializer(many=True, required=False)
+    subeventos = SubeventoSerializer(many=True, required=False)
 
     def to_internal_value(self, data):
         mutable = data.copy() if hasattr(data, 'copy') else dict(data)
