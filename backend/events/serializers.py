@@ -62,7 +62,7 @@ class SuperAdminMacroEventoSerializer(serializers.Serializer):
         return super().to_internal_value(mutable)
 
 class SuperAdminActividadSerializer(serializers.Serializer):
-    """Valida la ventana de Crear/Editar Curso, Taller o Exposición."""
+    """Valida creación y edición de los bloques de las Actividades (Cursos, Talleres, Foros y Subeventos)."""
     macro_evento_id = serializers.UUIDField(required=False, allow_null=True)
     titulo = serializers.CharField(max_length=160, required=True)
     descripcion = serializers.CharField(required=False, allow_blank=True, default='')
@@ -71,7 +71,7 @@ class SuperAdminActividadSerializer(serializers.Serializer):
         choices=['borrador', 'reclutando', 'publicado', 'finalizado'],
         default='borrador'
     )
-    # Soporte directo para el switch 'Cupo ilimitado' de la interfaz
+
     cupo_ilimitado = serializers.BooleanField(required=False, default=False)
     cupo_maximo = serializers.IntegerField(required=False, allow_null=True, min_value=1)
     fecha_inicio = serializers.DateTimeField(required=False, allow_null=True)
@@ -80,9 +80,8 @@ class SuperAdminActividadSerializer(serializers.Serializer):
     latitud_actividad = serializers.FloatField(required=False, allow_null=True)
     longitud_actividad = serializers.FloatField(required=False, allow_null=True)
     radio_geocerca_m = serializers.IntegerField(required=False, min_value=5, max_value=1000, default=50)
-    # Encargados del evento
+    # Solo profesores pueden asignarse como Encargados desde esta interfaz
     instructor_id = serializers.IntegerField(required=False, allow_null=True)
-    expositor_id = serializers.IntegerField(required=False, allow_null=True)
     puntos_xp = serializers.IntegerField(required=False, min_value=1, default=10)
     pin_asistencia = serializers.CharField(max_length=20, required=False, allow_blank=True, allow_null=True)
     contenido_bloques = serializers.ListField(
@@ -91,8 +90,15 @@ class SuperAdminActividadSerializer(serializers.Serializer):
 
     def to_internal_value(self, data):
         mutable = data.copy() if hasattr(data, 'copy') else dict(data)
-        if 'tipo' in mutable and isinstance(mutable['tipo'], str):
-            mutable['tipo'] = mutable['tipo'].strip().lower().replace('ó', 'o')
+        if 'tipo' in mutable:
+            mutable['tipo'] = normalizar_tipo_actividad(mutable['tipo'])
         if 'estado' in mutable and isinstance(mutable['estado'], str):
             mutable['estado'] = mutable['estado'].strip().lower()
         return super().to_internal_value(mutable)
+
+    def validate(self, attrs):
+        if attrs.get('tipo') == 'curso' and attrs.get('estado') == 'reclutando':
+            raise serializers.ValidationError({
+                "estado": "Los cursos no pueden tener estado 'reclutando'."
+            })
+        return attrs
