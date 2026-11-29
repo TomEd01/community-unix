@@ -11,11 +11,25 @@ from .catalogos import LUGARES_ITC
 from .models import MacroEvento, Actividad
 from .serializers import SuperAdminMacroEventoSerializer, SuperAdminActividadSerializer
 
-def aplicar_geocerca_por_lugar(datos_limpios):
+CONTENEDOR_GENERAL_TITULO = "Actividades Generales UNIX"
+
+def tipo_para_frontend(tipo_db):
+    return "foro" if tipo_db == "exposicion" else tipo_db
+
+# Autocompleta geocerca si coincide con LUGARES_ITC.
+def aplicar_reglas_lugar_y_fechas(tipo_db, datos_limpios):
     """
-    Si el lugar seleccionado coincide con el combobox de LUGARES_ITC,
-    autocompleta latitud, longitud y radio_geocerca_m automáticamente.
+    Mantengo la regla de curso: siempre 'En línea', sin coordenadas físicas ni fecha de fin.
     """
+    if tipo_db == "curso":
+        return {
+            "lugar": "En línea",
+            "latitud_actividad": None,
+            "longitud_actividad": None,
+            "radio_geocerca_m": 50,
+            "fecha_fin": None,
+        }
+
     nombre_lugar = (datos_limpios.get('lugar') or '').strip()
     if nombre_lugar in LUGARES_ITC:
         info_sede = LUGARES_ITC[nombre_lugar]
@@ -24,12 +38,15 @@ def aplicar_geocerca_por_lugar(datos_limpios):
             "latitud_actividad": info_sede["latitud"],
             "longitud_actividad": info_sede["longitud"],
             "radio_geocerca_m": info_sede["radio_geocerca_m"],
+            "fecha_fin": datos_limpios.get("fecha_fin"),
         }
+
     return {
         "lugar": nombre_lugar or None,
         "latitud_actividad": datos_limpios.get("latitud_actividad"),
         "longitud_actividad": datos_limpios.get("longitud_actividad"),
         "radio_geocerca_m": datos_limpios.get("radio_geocerca_m", 50),
+        "fecha_fin": datos_limpios.get("fecha_fin"),
     }
 
 def obtener_contenedor_por_defecto(usuario_admin):
@@ -38,7 +55,7 @@ def obtener_contenedor_por_defecto(usuario_admin):
     sin seleccionar un Macro Evento padre, cumpliendo el NOT NULL de Supabase.
     """
     contenedor, _ = MacroEvento.objects.get_or_create(
-        titulo="Actividades Generales UNIX",
+        titulo=CONTENEDOR_GENERAL_TITULO,
         defaults={
             "descripcion": "Contenedor general para cursos, talleres y exposiciones individuales.",
             "estado": "publicado",
@@ -46,6 +63,81 @@ def obtener_contenedor_por_defecto(usuario_admin):
         }
     )
     return contenedor
+
+
+def serializar_actividad(act):
+    """Formato único usado por las tarjetas, la vista Editar y la previsualización Ver."""
+    inscritos = getattr(act, 'inscritos_actuales', None)
+    if inscritos is None:
+        inscritos = act.asistencias.count()
+
+    pendientes = getattr(act, 'solicitudes_pendientes', None)
+    if pendientes is None:
+        pendientes = act.solicitudes_expositor.filter(estado='pendiente').count()
+
+    cupo_max = act.cupo_maximo
+    disponibles = max(cupo_max - inscritos, 0) if cupo_max is not None else None
+    porcentaje = min(round((inscritos / cupo_max) * 100), 100) if cupo_max else 0
+    tipo_front = tipo_para_frontend(act.tipo)
+    es_subevento = bool(act.macro_evento and act.macro_evento.titulo != CONTENEDOR_GENERAL_TITULO)
+
+    return {
+        "actividad_id": str(act.id),
+        "macro_evento_id": str(act.macro_evento_id),
+        "macro_evento_titulo": act.macro_evento.titulo if act.macro_evento else None,
+        "es_subevento": es_subevento,
+        "titulo": act.titulo,
+        "descripcion": act.descripcion,
+        "tipo": tipo_front,
+        "estado": act.estado,
+        "lugar": act.lugar,
+        "latitud_actividad": act.latitud_actividad,
+        "longitud_actividad": act.longitud_actividad,
+        "radio_geocerca_m": act.radio_geocerca_m,
+        "fecha_inicio": act.fecha_inicio,
+        "fecha_fin": act.fecha_fin,
+        "cupo_ilimitado": cupo_max is None,
+        "cupo_maximo": cupo_max,
+        "inscritos_actuales": inscritos,
+        "lugares_disponibles": disponibles,
+        "porcentaje_ocupacion": porcentaje,
+        "puntos_xp": act.puntos_xp,
+        "pin_asistencia": act.pin_asistencia,
+        "contenido_bloques": act.contenido_bloques,
+        "instructor": {
+            "instructor_id": act.instructor.id,
+            "usuario_id": act.instructor.usuario.id,
+            "nombre_completo": act.instructor.usuario.nombre_completo,
+            "numero_control": act.instructor.numero_control,
+            "email": act.instructor.usuario.email,
+        } if act.instructor else None,
+        "expositor": {
+            "expositor_id": act.expositor.id,
+            "usuario_id": act.expositor.usuario.id,
+            "nombre_completo": act.expositor.usuario.nombre_completo,
+            "numero_control": act.expositor.numero_control,
+        } if act.expositor else None,
+        "solicitudes_pendientes": pendientes,
+        "permite_solicitudes": tipo_front in ["taller", "foro"],
+    }
+
+def serializar_macro_evento(ev):
+    subeventos = [serializar_actividad(act) for act in ev.actividades.all()]
+    total_inscritos = getattr(ev, 'total_inscritos', None)
+    if total_inscritos is None:
+        total_inscritos = ev.inscritos.count()
+
+    return {
+        "macro_evento_id": str(ev.id),
+        "titulo": ev.titulo,
+        "descripcion": ev.descripcion,
+        "estado": ev.estado,
+        "fecha_inicio": ev.fecha_inicio,
+        "fecha_fin": ev.fecha_fin,
+        "total_inscritos": total_inscritos,
+        "total_subeventos": len(subeventos),
+        "subeventos": subeventos,
+    }
 
 # Catálogo de sedes y buscador de encargados (solo profesores)
 class SuperAdminCatalogosEventoView(APIView):
@@ -81,48 +173,29 @@ class SuperAdminCatalogosEventoView(APIView):
             "instructores": instructores_data,
         }, status=status.HTTP_200_OK)
 
+# CRUD de macro eventos (y subeventos)
 class SuperAdminMacroEventosView(APIView):
     permission_classes = [IsAuthenticated, EsSuperAdmin]
 
     def get(self, request):
-        eventos = MacroEvento.objects.select_related('creado_por').prefetch_related(
+        filtro_estado = (request.query_params.get('estado') or '').strip().lower()
+
+        eventos = MacroEvento.objects.exclude(
+            titulo=CONTENEDOR_GENERAL_TITULO
+        ).select_related('creado_por').prefetch_related(
+            'actividades__macro_evento',
             'actividades__instructor__usuario',
-            'actividades__expositor__usuario'
+            'actividades__expositor__usuario',
+            'actividades__asistencias',
+            'actividades__solicitudes_expositor',
         ).annotate(
             total_inscritos=Count('inscritos', distinct=True)
         ).order_by('-created_at')
 
-        resultado = []
-        for ev in eventos:
-            subeventos = [
-                {
-                    "actividad_id": str(act.id),
-                    "titulo": act.titulo,
-                    "descripcion": act.descripcion,
-                    "tipo": act.tipo,
-                    "estado": act.estado,
-                    "lugar": act.lugar,
-                    "cupo_ilimitado": act.cupo_maximo is None,
-                    "cupo_maximo": act.cupo_maximo,
-                    "puntos_xp": act.puntos_xp,
-                    "instructor": act.instructor.usuario.nombre_completo if act.instructor else None,
-                    "expositor": act.expositor.usuario.nombre_completo if act.expositor else None,
-                }
-                for act in ev.actividades.all()
-            ]
-            resultado.append({
-                "macro_evento_id": str(ev.id),
-                "titulo": ev.titulo,
-                "descripcion": ev.descripcion,
-                "estado": ev.estado,
-                "fecha_inicio": ev.fecha_inicio,
-                "fecha_fin": ev.fecha_fin,
-                "total_inscritos": ev.total_inscritos,
-                "total_subeventos": len(subeventos),
-                "subeventos": subeventos,
-            })
+        if filtro_estado:
+            eventos = eventos.filter(estado=filtro_estado)
 
-        return Response(resultado, status=status.HTTP_200_OK)
+        return Response([serializar_macro_evento(ev) for ev in eventos], status=status.HTTP_200_OK)
 
     def post(self, request):
         serializer = SuperAdminMacroEventoSerializer(data=request.data)
@@ -142,43 +215,86 @@ class SuperAdminMacroEventosView(APIView):
             # Si el Super Admin agregó subeventos en el modal "Añadir subevento", los creamos de una vez
             subeventos_creados = []
             for sub in safe_data.get('subeventos', []):
-                geo = aplicar_geocerca_por_lugar(sub)
+                instructor_obj = None
+                if sub.get('instructor_id'):
+                    try:
+                        instructor_obj = Instructor.objects.get(id=sub['instructor_id'])
+                    except Instructor.DoesNotExist:
+                        return Response(
+                            {"error": f"El profesor con ID {sub['instructor_id']} no existe."},
+                            status=status.HTTP_404_NOT_FOUND
+                        )
+
+                tipo_sub = sub.get('tipo', 'taller')
+                estado_sub = sub.get('estado') or nuevo_evento.estado
+                if tipo_sub == 'curso' and estado_sub == 'reclutando':
+                    estado_sub = 'borrador'
+
+                geo = aplicar_reglas_lugar_y_fechas(tipo_sub, sub)
                 cupo_final = None if sub.get('cupo_ilimitado') else sub.get('cupo_maximo', 30)
+
                 act = Actividad.objects.create(
                     macro_evento=nuevo_evento,
                     titulo=sub['titulo'].strip(),
                     descripcion=sub.get('descripcion', '').strip(),
-                    tipo=sub.get('tipo', 'exposicion'),
-                    estado=nuevo_evento.estado,
+                    tipo=tipo_sub,
+                    estado=estado_sub,
                     cupo_maximo=cupo_final,
+                    fecha_inicio=sub.get('fecha_inicio') or nuevo_evento.fecha_inicio,
+                    fecha_fin=geo['fecha_fin'],
                     lugar=geo['lugar'],
                     latitud_actividad=geo['latitud_actividad'],
                     longitud_actividad=geo['longitud_actividad'],
                     radio_geocerca_m=geo['radio_geocerca_m'],
+                    instructor=instructor_obj,
                     puntos_xp=sub.get('puntos_xp', 10),
                     creado_por=request.user,
                 )
                 subeventos_creados.append(str(act.id))
 
         return Response({
-            "mensaje": "Macro evento creado exitosamente.",
+            "mensaje": "Evento creado exitosamente.",
             "macro_evento_id": str(nuevo_evento.id),
             "subeventos_creados": subeventos_creados,
         }, status=status.HTTP_201_CREATED)
 
 class SuperAdminMacroEventoDetailView(APIView):
     """
-    Vista para que los Super Administradores puedan actualizar (PATCH) 
+    Vista para que los Super Administradores puedan actualizar (PATCH) ademas de obtener (GET)
     o eliminar (DELETE) un Macro Evento específico.
     """
     permission_classes = [IsAuthenticated, EsSuperAdmin]
+
+    # Obtengo los datos y hago doble verificación antes de editarlo
+    def get(self, request, macro_evento_id):
+        try:
+            evento = MacroEvento.objects.prefetch_related(
+                'actividades__macro_evento',
+                'actividades__instructor__usuario',
+                'actividades__expositor__usuario',
+                'actividades__asistencias',
+                'actividades__solicitudes_expositor',
+            ).annotate(
+                total_inscritos=Count('inscritos', distinct=True)
+            ).get(id=macro_evento_id)
+        except MacroEvento.DoesNotExist:
+            return Response({"error": "El Evento no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+        return Response(serializar_macro_evento(evento), status=status.HTTP_200_OK)
 
     # Actualizo parcialmente los detalles de un Macro Evento existente.
     def patch(self, request, macro_evento_id):
         try:
             evento = MacroEvento.objects.get(id=macro_evento_id)
         except MacroEvento.DoesNotExist:
-            return Response({"error": "El Macro Evento no existe."}, status=status.HTTP_404_NOT_FOUND)
+            return Response({"error": "El Evento no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+        # Mando el aviso de que ya finalizo y para que unicamente se guarde en historial
+        if evento.estado == 'finalizado':
+            return Response(
+                {"error": "Este evento ya fue finalizado y se encuentra en modo consulta histórica."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
 
         # Valido los datos entrantes, permitiendo campos opcionales al ser una petición parcial.
         serializer = SuperAdminMacroEventoSerializer(data=request.data, partial=True)
@@ -186,20 +302,26 @@ class SuperAdminMacroEventoDetailView(APIView):
         safe_data = serializer.validated_data
 
         # Aplico los cambios únicamente a los campos que fueron enviados en la petición.
-        if 'titulo' in safe_data:
-            evento.titulo = safe_data['titulo'].strip()
-        if 'descripcion' in safe_data:
-            evento.descripcion = safe_data['descripcion'].strip()
-        if 'estado' in safe_data:
-            evento.estado = safe_data['estado']
-        if 'fecha_inicio' in safe_data:
-            evento.fecha_inicio = safe_data['fecha_inicio']
-        if 'fecha_fin' in safe_data:
-            evento.fecha_fin = safe_data['fecha_fin']
+        with transaction.atomic():
+            if 'titulo' in safe_data:
+                evento.titulo = safe_data['titulo'].strip()
+            if 'descripcion' in safe_data:
+                evento.descripcion = safe_data['descripcion'].strip()
+            if 'estado' in safe_data:
+                evento.estado = safe_data['estado']
+            if 'fecha_inicio' in safe_data:
+                evento.fecha_inicio = safe_data['fecha_inicio']
+            if 'fecha_fin' in safe_data:
+                evento.fecha_fin = safe_data['fecha_fin']
 
-        evento.save()
+            evento.save()
+
+            # Al finalizar el evento, se cierran automáticamente todos sus subeventos
+            if evento.estado == 'finalizado':
+                evento.actividades.exclude(estado='finalizado').update(estado='finalizado')
+
         return Response({
-            "mensaje": "Macro evento actualizado correctamente.",
+            "mensaje": "Evento actualizado correctamente.",
             "macro_evento_id": str(evento.id),
             "estado": evento.estado,
         }, status=status.HTTP_200_OK)
@@ -209,7 +331,13 @@ class SuperAdminMacroEventoDetailView(APIView):
         try:
             evento = MacroEvento.objects.get(id=macro_evento_id)
         except MacroEvento.DoesNotExist:
-            return Response({"error": "El Macro Evento no existe."}, status=status.HTTP_404_NOT_FOUND)
+            return Response({"error": "El Evento no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+        if evento.estado == 'finalizado':
+            return Response(
+                {"error": "No se puede eliminar un evento finalizado porque conserva su historial de asistencias."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
 
         titulo = evento.titulo
         evento.delete()
