@@ -47,6 +47,7 @@ def obtener_contenedor_por_defecto(usuario_admin):
     )
     return contenedor
 
+# Catálogo de sedes y buscador de encargados (solo profesores)
 class SuperAdminCatalogosEventoView(APIView):
     permission_classes = [IsAuthenticated, EsSuperAdmin]
 
@@ -55,15 +56,8 @@ class SuperAdminCatalogosEventoView(APIView):
         busqueda = (request.query_params.get('q') or '').strip()
 
         instructores_qs = Instructor.objects.select_related('usuario').all().order_by('usuario__nombre_completo')
-        alumnos_qs = Alumno.objects.select_related('usuario').all().order_by('usuario__nombre_completo')
-
         if busqueda:
             instructores_qs = instructores_qs.filter(
-                Q(usuario__nombre_completo__icontains=busqueda) |
-                Q(usuario__email__icontains=busqueda) |
-                Q(numero_control__icontains=busqueda)
-            )
-            alumnos_qs = alumnos_qs.filter(
                 Q(usuario__nombre_completo__icontains=busqueda) |
                 Q(usuario__email__icontains=busqueda) |
                 Q(numero_control__icontains=busqueda)
@@ -76,27 +70,15 @@ class SuperAdminCatalogosEventoView(APIView):
                 "nombre_completo": inst.usuario.nombre_completo,
                 "numero_control": inst.numero_control,
                 "email": inst.usuario.email,
+                "departamento": inst.departamento,
                 "rol_etiqueta": "Instructor",
             }
             for inst in instructores_qs[:30]
         ]
 
-        expositores_data = [
-            {
-                "expositor_id": alum.id,
-                "usuario_id": alum.usuario.id,
-                "nombre_completo": alum.usuario.nombre_completo,
-                "numero_control": alum.numero_control,
-                "email": alum.usuario.email,
-                "rol_etiqueta": "Alumno / Expositor",
-            }
-            for alum in alumnos_qs[:30]
-        ]
-
         return Response({
             "lugares_itc": list(LUGARES_ITC.values()),
             "instructores": instructores_data,
-            "alumnos_expositores": expositores_data,
         }, status=status.HTTP_200_OK)
 
 class SuperAdminMacroEventosView(APIView):
