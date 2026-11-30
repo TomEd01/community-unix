@@ -1,5 +1,14 @@
 from rest_framework import serializers
 
+# --- Traductores entre Frontend (minúsculas) y PostgreSQL (ENUM exactos) ---
+
+MAPA_TIPO_DB = {
+    'curso': 'Curso',
+    'taller': 'Taller',
+    'foro': 'Exposicion',
+    'exposicion': 'Exposicion',
+}
+
 MAPA_ESTADO_ACTIVIDAD_DB = {
     'borrador': 'borrador',
     'reclutando': 'reclutando',
@@ -16,9 +25,7 @@ def normalizar_tipo_actividad(valor):
     if not isinstance(valor, str):
         return valor
     limpio = valor.strip().lower().replace('ó', 'o')
-    if limpio == 'foro':
-        return 'exposicion'
-    return limpio
+    return MAPA_TIPO_DB.get(limpio, valor.strip())
 
 def normalizar_estado_actividad(valor):
     if not isinstance(valor, str):
