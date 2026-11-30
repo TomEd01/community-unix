@@ -2,16 +2,26 @@ from django.db import transaction
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
-from django.db.models import Q, Count
+from django.db.models import Q, Count, Prefetch
 from rest_framework.response import Response
 
 from accounts.permissions import EsSuperAdmin
 from accounts.models import Instructor, Alumno
 from .catalogos import LUGARES_ITC
-from .models import MacroEvento, Actividad
-from .serializers import SuperAdminMacroEventoSerializer, SuperAdminActividadSerializer, normalizar_tipo_actividad
+from .models import MacroEvento, Actividad, SolicitudExpositor
+from .serializers import SuperAdminMacroEventoSerializer, SuperAdminActividadSerializer, normalizar_tipo_actividad, normalizar_estado_actividad
 
 CONTENEDOR_GENERAL_TITULO = "Actividades Generales UNIX"
+
+# Precarga solo los expositores aprobados y sus datos de usuario para evitar consultas adicionales al serializar.
+def obtener_prefetch_expositores():
+    return Prefetch(
+        'solicitudes_expositor',
+        queryset=SolicitudExpositor.objects.filter(estado='aprobada').select_related(
+            'usuario__alumno', 'usuario__externo'
+        ).order_by('revisado_at'),
+        to_attr='expositores_aprobados_list'
+    )
 
 def tipo_para_frontend(tipo_db):
     return "foro" if tipo_db == "exposicion" else tipo_db
@@ -63,7 +73,6 @@ def obtener_contenedor_por_defecto(usuario_admin):
         }
     )
     return contenedor
-
 
 def serializar_actividad(act):
     """Formato único usado por las tarjetas, la vista Editar y la previsualización Ver."""
@@ -171,6 +180,7 @@ class SuperAdminCatalogosEventoView(APIView):
         return Response({
             "lugares_itc": list(LUGARES_ITC.values()),
             "instructores": instructores_data,
+            "alumnos_expositores": [],
         }, status=status.HTTP_200_OK)
 
 # CRUD de Eventos (y subeventos)
@@ -183,11 +193,19 @@ class SuperAdminMacroEventosView(APIView):
         eventos = MacroEvento.objects.exclude(
             titulo=CONTENEDOR_GENERAL_TITULO
         ).select_related('creado_por').prefetch_related(
-            'actividades__macro_evento',
-            'actividades__instructor__usuario',
-            'actividades__expositor__usuario',
-            'actividades__asistencias',
-            'actividades__solicitudes_expositor',
+            Prefetch(
+                'actividades',
+                queryset=Actividad.objects.select_related('macro_evento', 'instructor__usuario')
+                .prefetch_related(obtener_prefetch_expositores())
+                .annotate(
+                    inscritos_actuales=Count('asistencias', distinct=True),
+                    solicitudes_pendientes=Count(
+                        'solicitudes_expositor',
+                        filter=Q(solicitudes_expositor__estado='pendiente'),
+                        distinct=True
+                    )
+                )
+            )
         ).annotate(
             total_inscritos=Count('inscritos', distinct=True)
         ).order_by('-created_at')
@@ -195,7 +213,10 @@ class SuperAdminMacroEventosView(APIView):
         if filtro_estado:
             eventos = eventos.filter(estado=filtro_estado)
 
-        return Response([serializar_macro_evento(ev) for ev in eventos], status=status.HTTP_200_OK)
+        return Response(
+            [serializar_macro_evento(ev, incluir_pin=True) for ev in eventos],
+            status=status.HTTP_200_OK
+        )
 
     def post(self, request):
         serializer = SuperAdminMacroEventoSerializer(data=request.data)
@@ -212,7 +233,6 @@ class SuperAdminMacroEventosView(APIView):
                 creado_por=request.user,
             )
 
-            # Si el Super Admin agregó subeventos en el modal "Añadir subevento", los creamos de una vez
             subeventos_creados = []
             for sub in safe_data.get('subeventos', []):
                 instructor_obj = None
@@ -225,9 +245,9 @@ class SuperAdminMacroEventosView(APIView):
                             status=status.HTTP_404_NOT_FOUND
                         )
 
-                tipo_sub = sub.get('tipo', 'taller')
-                estado_sub = sub.get('estado') or nuevo_evento.estado
-                if tipo_sub == 'curso' and estado_sub == 'reclutando':
+                tipo_sub = sub.get('tipo', 'Taller')
+                estado_sub = sub.get('estado') or normalizar_estado_actividad(nuevo_evento.estado)
+                if tipo_sub == 'Curso' and estado_sub == 'reclutando':
                     estado_sub = 'borrador'
 
                 geo = aplicar_reglas_lugar_y_fechas(tipo_sub, sub)
