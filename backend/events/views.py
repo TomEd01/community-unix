@@ -288,19 +288,28 @@ class SuperAdminMacroEventoDetailView(APIView):
     # Obtengo los datos y hago doble verificación antes de editarlo
     def get(self, request, macro_evento_id):
         try:
+            # Cargo el macroevento con las relaciones necesarias para serializar sus subeventos y calculo el total de inscritos.
             evento = MacroEvento.objects.prefetch_related(
-                'actividades__macro_evento',
-                'actividades__instructor__usuario',
-                'actividades__expositor__usuario',
-                'actividades__asistencias',
-                'actividades__solicitudes_expositor',
+                Prefetch(
+                    'actividades',
+                    queryset=Actividad.objects.select_related('macro_evento', 'instructor__usuario')
+                    .prefetch_related(obtener_prefetch_expositores())
+                    .annotate(
+                        inscritos_actuales=Count('asistencias', distinct=True),
+                        solicitudes_pendientes=Count(
+                            'solicitudes_expositor',
+                            filter=Q(solicitudes_expositor__estado='pendiente'),
+                            distinct=True
+                        )
+                    )
+                )
             ).annotate(
                 total_inscritos=Count('inscritos', distinct=True)
             ).get(id=macro_evento_id)
         except MacroEvento.DoesNotExist:
             return Response({"error": "El Evento no existe."}, status=status.HTTP_404_NOT_FOUND)
 
-        return Response(serializar_macro_evento(evento), status=status.HTTP_200_OK)
+        return Response(serializar_macro_evento(evento, incluir_pin=True), status=status.HTTP_200_OK)
 
     # Actualizo parcialmente los detalles de un Macro Evento existente.
     def patch(self, request, macro_evento_id):
@@ -309,8 +318,7 @@ class SuperAdminMacroEventoDetailView(APIView):
         except MacroEvento.DoesNotExist:
             return Response({"error": "El Evento no existe."}, status=status.HTTP_404_NOT_FOUND)
 
-        # Mando el aviso de que ya finalizo y para que unicamente se guarde en historial
-        if evento.estado == 'finalizado':
+        if evento.estado in ['finalizado', 'archivado']:
             return Response(
                 {"error": "Este evento ya fue finalizado y se encuentra en modo consulta histórica."},
                 status=status.HTTP_400_BAD_REQUEST
@@ -336,9 +344,9 @@ class SuperAdminMacroEventoDetailView(APIView):
 
             evento.save()
 
-            # Al finalizar el evento, se cierran automáticamente todos sus subeventos
+            # Al finalizar el evento, sus subeventos pasan al valor ENUM 'finalizada'
             if evento.estado == 'finalizado':
-                evento.actividades.exclude(estado='finalizado').update(estado='finalizado')
+                evento.actividades.exclude(estado='finalizada').update(estado='finalizada')
 
         return Response({
             "mensaje": "Evento actualizado correctamente.",
@@ -353,7 +361,7 @@ class SuperAdminMacroEventoDetailView(APIView):
         except MacroEvento.DoesNotExist:
             return Response({"error": "El Evento no existe."}, status=status.HTTP_404_NOT_FOUND)
 
-        if evento.estado == 'finalizado':
+        if evento.estado in ['finalizado', 'archivado']:
             return Response(
                 {"error": "No se puede eliminar un evento finalizado porque conserva su historial de asistencias."},
                 status=status.HTTP_400_BAD_REQUEST
