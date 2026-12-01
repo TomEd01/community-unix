@@ -23,12 +23,14 @@ class _AdminPortalHomeState extends State<AdminPortalHome> {
   Future<void> _load() async {
     try {
       final data = await Future.wait([
-        PortalApi.request('eventos/'),
-        PortalApi.request('cursos/'),
+        PortalApi.adminList('Evento'),
+        PortalApi.adminList('Curso'),
+        PortalApi.adminList('Taller'),
+        PortalApi.adminList('Exposición'),
       ]);
       if (mounted) {
         setState(() {
-          _events = records(data[0]);
+          _events = [...data[0], ...data[2], ...data[3]];
           _courses = records(data[1]);
           _error = null;
         });
@@ -67,7 +69,6 @@ class _AdminPortalHomeState extends State<AdminPortalHome> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        portalDataNotice(),
         Row(
           children: [
             Expanded(
@@ -164,7 +165,7 @@ class _AdminPortalHomeState extends State<AdminPortalHome> {
                     contentPadding: EdgeInsets.zero,
                     title: Text('${e['titulo']}'),
                     subtitle: Text(
-                      '${eventDate(e['fecha'])} · ${e['inscritos']}/${e['cupo']} inscritos',
+                      '${eventDate(e['fecha'])} · ${e['inscritos']} inscritos',
                     ),
                     trailing: badge('${e['estado']}'),
                     onTap: () async {
@@ -172,7 +173,7 @@ class _AdminPortalHomeState extends State<AdminPortalHome> {
                         context,
                         MaterialPageRoute(
                           builder: (_) =>
-                              EventDetail(id: e['id'], adminMode: true),
+                              EventDetail(id: e['id'], type: e['tipo'], adminMode: true),
                         ),
                       );
                       if (mounted) _load();
@@ -185,3 +186,6 @@ class _AdminPortalHomeState extends State<AdminPortalHome> {
     );
   }
 }
+
+
+

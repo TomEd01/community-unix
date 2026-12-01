@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:file_selector/file_selector.dart';
 import '../theme/unix_theme.dart';
 import 'api.dart';
+import 'events.dart' show EventEditor, EventDetail;
 import 'ui.dart';
 import 'video.dart';
 
@@ -42,7 +43,7 @@ class _PortalCoursesState extends State<PortalCourses> {
 
     try {
       final data = records(
-        await PortalApi.request('cursos/'),
+        widget.adminMode ? await PortalApi.adminList('Curso') : await PortalApi.request('cursos/'),
       );
 
       if (mounted) {
@@ -62,6 +63,19 @@ class _PortalCoursesState extends State<PortalCourses> {
   // CREAR O EDITAR CURSO
 
   Future<void> _edit([Map<String, dynamic>? course]) async {
+    if (widget.adminMode) {
+      try {
+        final detail = course == null ? null : await PortalApi.adminDetail(course['id'], 'Curso');
+        if (!mounted) return;
+        await Navigator.push(context, MaterialPageRoute(
+          builder: (_) => EventEditor(event: detail, defaultType: 'Curso'),
+        ));
+        if (mounted) await _load();
+      } catch (e) {
+        if (mounted) notice(context, errorText(e));
+      }
+      return;
+    }
     final data = await courseForm(context, course);
 
     if (data == null || !mounted) return;
@@ -99,10 +113,11 @@ class _PortalCoursesState extends State<PortalCourses> {
     setState(() => _deleting = true);
 
     try {
-      await PortalApi.request(
-        'cursos/${course['id']}/',
-        method: 'DELETE',
-      );
+      if (widget.adminMode) {
+        await PortalApi.deleteAdmin(course['id'], 'Curso');
+      } else {
+        await PortalApi.request('cursos/${course['id']}/', method: 'DELETE');
+      }
 
       if (mounted) await _load();
     } catch (error) {
@@ -195,6 +210,15 @@ class _PortalCoursesState extends State<PortalCourses> {
                   : 'Cursos',
             ),
 
+            if (widget.adminMode)
+              Align(
+                alignment: Alignment.centerRight,
+                child: FilledButton.icon(
+                  onPressed: widget.onCreate ?? () => _edit(),
+                  icon: const Icon(Icons.add),
+                  label: const Text('Crear curso'),
+                ),
+              ),
             const SizedBox(height: 18),
 
             // BUSCADOR
@@ -438,7 +462,7 @@ class _PortalCoursesState extends State<PortalCourses> {
                         borderRadius: BorderRadius.circular(30),
                       ),
                       child: Text(
-                        published ? 'Publicado' : 'Borrador',
+                        course['estado']?.toString() ?? (published ? 'Publicado' : 'Borrador'),
                         style: TextStyle(
                           color: published
                               ? const Color(0xFF176B43)
@@ -544,10 +568,9 @@ class _PortalCoursesState extends State<PortalCourses> {
                                 await Navigator.push(
                                   context,
                                   MaterialPageRoute(
-                                    builder: (_) => CourseDetail(
-                                      id: course['id'],
-                                      adminMode: widget.adminMode,
-                                    ),
+                                    builder: (_) => widget.adminMode
+                                        ? EventDetail(id: course['id'], type: 'Curso', adminMode: true)
+                                        : CourseDetail(id: course['id']),
                                   ),
                                 );
                                 if (mounted) _load();
@@ -577,7 +600,7 @@ class _PortalCoursesState extends State<PortalCourses> {
                       ),
                       if (widget.adminMode) ...[
                         OutlinedButton.icon(
-                          onPressed: _deleting ? null : () => _edit(course),
+                          onPressed: _deleting || course['estado'] == 'Finalizado' ? null : () => _edit(course),
                           icon: const Icon(Icons.edit_outlined, size: 16),
                           label: const Text('Editar'),
                           style: OutlinedButton.styleFrom(
@@ -597,7 +620,7 @@ class _PortalCoursesState extends State<PortalCourses> {
                           ),
                         ),
                         OutlinedButton.icon(
-                          onPressed: _deleting ? null : () => _deleteCourse(course),
+                          onPressed: _deleting || course['estado'] == 'Finalizado' ? null : () => _deleteCourse(course),
                           icon: const Icon(Icons.delete_outline, size: 16),
                           label: const Text('Eliminar'),
                           style: OutlinedButton.styleFrom(
@@ -1770,3 +1793,6 @@ class _ModuleFormState extends State<_ModuleForm> {
     );
   }
 }
+
+
+
