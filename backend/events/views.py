@@ -1,4 +1,4 @@
-from django.db import transaction
+from django.db import transaction, IntegrityError
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
@@ -9,9 +9,16 @@ from accounts.permissions import EsSuperAdmin
 from accounts.models import Instructor, Alumno
 from .catalogos import LUGARES_ITC
 from .models import MacroEvento, Actividad, SolicitudExpositor
-from .serializers import SuperAdminMacroEventoSerializer, SuperAdminActividadSerializer, normalizar_tipo_actividad, normalizar_estado_actividad
+from .serializers import (
+    SuperAdminMacroEventoSerializer,
+    SuperAdminActividadSerializer,
+    normalizar_tipo_actividad,
+    normalizar_estado_actividad,
+    CrearSolicitudExpositorSerializer
+)
 
 CONTENEDOR_GENERAL_TITULO = "Actividades Generales UNIX"
+LIMITE_EXPOSITORES = 10
 
 # Obtengo el número de control del usuario según el perfil asociado (alumno, externo o instructor).
 def obtener_numero_control_usuario(usuario):
@@ -834,3 +841,82 @@ class DetalleActividadPublicaView(APIView):
         data["mi_solicitud"] = serializar_solicitud(mi_sol) if mi_sol else None
 
         return Response(data, status=status.HTTP_200_OK)
+
+# Postulación de expositores (alumnos y externos)
+class PostularExpositorView(APIView):
+    """
+    Vista API encargada de gestionar las postulaciones de usuarios como
+    expositores en actividades, aplicando las restricciones de acceso
+    y disponibilidad establecidas por el sistema.
+    """
+    permission_classes = [IsAuthenticated]
+    """
+    Registro una solicitud para participar como expositor en una actividad.
+
+    Se valida el rol del usuario, la existencia y el tipo de actividad,
+    su estado de reclutamiento y la disponibilidad de cupos. Finalmente,
+    crea la solicitud con estado pendiente y devuelve sus datos serializados.
+    """
+    def post(self, request, actividad_id):
+        rol_usuario = (request.user.rol or '').capitalize()
+        if rol_usuario not in ['Alumno', 'Externo']:
+            return Response(
+                {"error": "Solo Alumnos y Externos pueden postularse como expositores."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        try:
+            actividad = Actividad.objects.get(id=actividad_id)
+        except Actividad.DoesNotExist:
+            return Response({"error": "La actividad no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+        if actividad.tipo not in ['Taller', 'Exposicion']:
+            return Response(
+                {"error": "Solo los Talleres y Foros aceptan solicitudes de expositor."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if actividad.estado != 'reclutando':
+            return Response(
+                {"error": "Esta actividad no está recibiendo solicitudes de expositor en este momento."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        aprobadas = SolicitudExpositor.objects.filter(
+            actividad=actividad, estado='aprobada'
+        ).count()
+        if aprobadas >= LIMITE_EXPOSITORES:
+            return Response(
+                {"error": f"Esta actividad ya alcanzó el cupo máximo de {LIMITE_EXPOSITORES} expositores."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        serializer = CrearSolicitudExpositorSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        safe_data = serializer.validated_data
+
+        try:
+            nueva_solicitud = SolicitudExpositor.objects.create(
+                actividad=actividad,
+                usuario=request.user,
+                tema_propuesto=safe_data['tema_propuesto'],
+                objetivo_platica=safe_data['objetivo_platica'],
+                experiencia=safe_data['experiencia'],
+                estado='pendiente',
+                revisado_por=None,
+                revisado_at=None,
+            )
+        except IntegrityError:
+            return Response(
+                {"error": "Ya enviaste una solicitud de expositor para esta actividad."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        nueva_solicitud = SolicitudExpositor.objects.select_related(
+            'actividad', 'usuario__alumno', 'usuario__externo', 'revisado_por'
+        ).get(id=nueva_solicitud.id)
+
+        return Response({
+            "mensaje": "Tu solicitud de expositor fue enviada correctamente.",
+            "solicitud": serializar_solicitud(nueva_solicitud),
+        }, status=status.HTTP_201_CREATED)
