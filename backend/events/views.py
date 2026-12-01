@@ -13,6 +13,37 @@ from .serializers import SuperAdminMacroEventoSerializer, SuperAdminActividadSer
 
 CONTENEDOR_GENERAL_TITULO = "Actividades Generales UNIX"
 
+def queryset_actividades_visibles(user):
+    """
+    Filtra las actividades según los permisos y la relación del usuario con ellas.
+
+    - Superusuarios: pueden consultar todas las actividades.
+    - Usuarios generales: pueden consultar actividades públicas o finalizadas.
+    - Instructores y expositores aprobados: pueden consultar sus actividades en borrador.
+    """
+    qs = Actividad.objects.select_related(
+        'macro_evento', 'instructor__usuario'
+    ).prefetch_related(
+        obtener_prefetch_expositores()
+    ).annotate(
+        inscritos_actuales=Count('asistencias', distinct=True),
+        solicitudes_pendientes=Count(
+            'solicitudes_expositor',
+            filter=Q(solicitudes_expositor__estado='pendiente'),
+            distinct=True
+        )
+    )
+
+    if user.is_superuser:
+        return qs
+
+    es_borrador_propio = Q(estado='borrador') & (
+        Q(instructor__usuario=user) |
+        Q(solicitudes_expositor__usuario=user, solicitudes_expositor__estado='aprobada')
+    )
+    es_publica_o_historica = Q(estado__in=['reclutando', 'publicada', 'en_curso', 'finalizada'])
+
+    return qs.filter(es_publica_o_historica | es_borrador_propio).distinct()
 # Precarga solo los expositores aprobados y sus datos de usuario para evitar consultas adicionales al serializar.
 def obtener_prefetch_expositores():
     return Prefetch(
@@ -596,3 +627,52 @@ class SuperAdminActividadDetailView(APIView):
         titulo = actividad.titulo
         actividad.delete()
         return Response({"mensaje": f"La actividad '{titulo}' fue eliminada."}, status=status.HTTP_200_OK)
+
+# Catálogo público y visibilidad por rol / estado
+class CatalogoMacroEventosView(APIView):
+    permission_classes = [IsAuthenticated]
+    """
+    Vista API para consultar el catálogo de macroeventos, aplicando reglas
+    de visibilidad según el rol del usuario y el estado de cada evento.
+    """
+    # Obtengo los macroeventos disponibles para el usuario autenticado.
+    def get(self, request):
+        """
+        Permite filtrar los resultados por estado y realizar búsquedas por título
+        o descripción. Devuelve los eventos con sus actividades visibles y el
+        número de usuarios inscritos.
+        """
+        user = request.user
+        filtro_estado = (request.query_params.get('estado') or '').strip().lower()
+        busqueda = (request.query_params.get('q') or '').strip()
+
+        subeventos_visibles = queryset_actividades_visibles(user)
+
+        eventos = MacroEvento.objects.exclude(
+            titulo=CONTENEDOR_GENERAL_TITULO
+        ).prefetch_related(
+            Prefetch('actividades', queryset=subeventos_visibles, to_attr='subeventos_visibles')
+        ).annotate(
+            total_inscritos=Count('inscritos', distinct=True)
+        ).order_by('-created_at')
+
+        if not user.is_superuser:
+            eventos = eventos.filter(
+                Q(estado__in=['publicado', 'finalizado']) |
+                Q(estado='borrador', actividades__instructor__usuario=user) |
+                Q(
+                    estado='borrador',
+                    actividades__solicitudes_expositor__usuario=user,
+                    actividades__solicitudes_expositor__estado='aprobada'
+                )
+            ).distinct()
+
+        if filtro_estado:
+            eventos = eventos.filter(estado=filtro_estado)
+        if busqueda:
+            eventos = eventos.filter(Q(titulo__icontains=busqueda) | Q(descripcion__icontains=busqueda))
+
+        return Response([
+            serializar_macro_evento(ev, subeventos_filtrados=ev.subeventos_visibles, usuario=user)
+            for ev in eventos
+        ], status=status.HTTP_200_OK)
