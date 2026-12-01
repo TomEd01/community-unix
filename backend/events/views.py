@@ -230,6 +230,19 @@ def serializar_macro_evento(ev):
         "subeventos": subeventos,
     }
 
+# Verifica si el usuario corresponde al instructor encargado de la actividad.
+def es_instructor_encargado(user, actividad):
+    """
+    Retorna True cuando el usuario está asignado como instructor y coincide
+    con el usuario relacionado a dicho perfil; de lo contrario, retorna False.
+    """
+    return bool(actividad.instructor and actividad.instructor.usuario_id == user.id)
+
+# Determina si el usuario tiene permisos para gestionar una actividad.
+def puede_gestionar_actividad(user, actividad):
+    # Autoriza el acceso al Super Admin y al instructor encargado de la actividad.
+    return bool(user.is_superuser or es_instructor_encargado(user, actividad))
+
 # Catálogo de sedes y buscador de encargados (solo profesores)
 class SuperAdminCatalogosEventoView(APIView):
     permission_classes = [IsAuthenticated, EsSuperAdmin]
@@ -947,3 +960,70 @@ class MisSolicitudesExpositorView(APIView):
             qs = qs.filter(estado=filtro_estado)
 
         return Response([serializar_solicitud(sol) for sol in qs], status=status.HTTP_200_OK)
+
+# Panel de revisión y aprobación (tope de 10 cupos)
+class GestionSolicitudesActividadView(APIView):
+    """
+    Vista API para gestionar las solicitudes de expositores de una actividad.
+
+    Permite al Super Admin y al instructor encargado consultar las solicitudes,
+    revisar sus estados y visualizar la disponibilidad de cupos.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, actividad_id):
+        """
+        Obtiene las solicitudes de expositores asociadas a una actividad.
+
+        Valida los permisos del usuario, calcula los conteos por estado y los cupos
+        disponibles, y permite filtrar las solicitudes por estado o realizar
+        búsquedas por nombre, correo electrónico o tema propuesto.
+        """
+        try:
+            actividad = Actividad.objects.select_related('instructor__usuario').get(id=actividad_id)
+        except Actividad.DoesNotExist:
+            return Response({"error": "La actividad no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+        if not puede_gestionar_actividad(request.user, actividad):
+            return Response(
+                {"error": "Solo el Super Admin o el Instructor encargado pueden revisar estas solicitudes."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        base_qs = SolicitudExpositor.objects.filter(actividad=actividad).select_related(
+            'actividad', 'usuario__alumno', 'usuario__externo', 'revisado_por'
+        )
+
+        # Contadores para las pestañas Pendiente / Aprobada / Rechazada y barra de cupos
+        conteos = base_qs.values('estado').annotate(total=Count('id'))
+        mapa_conteos = {'pendiente': 0, 'aprobada': 0, 'rechazada': 0}
+        for fila in conteos:
+            mapa_conteos[fila['estado']] = fila['total']
+
+        filtro_estado = (request.query_params.get('estado') or '').strip().lower()
+        busqueda = (request.query_params.get('q') or '').strip()
+
+        filtradas = base_qs
+        if filtro_estado in ['pendiente', 'aprobada', 'rechazada']:
+            filtradas = filtradas.filter(estado=filtro_estado)
+        if busqueda:
+            filtradas = filtradas.filter(
+                Q(usuario__nombre_completo__icontains=busqueda) |
+                Q(usuario__email__icontains=busqueda) |
+                Q(tema_propuesto__icontains=busqueda)
+            )
+
+        filtradas = filtradas.order_by('-created_at')
+        aprobadas = mapa_conteos['aprobada']
+
+        return Response({
+            "actividad_id": str(actividad.id),
+            "actividad_titulo": actividad.titulo,
+            "actividad_tipo": tipo_para_frontend(actividad.tipo),
+            "actividad_estado": estado_actividad_para_frontend(actividad.estado),
+            "cupo_expositores_max": LIMITE_EXPOSITORES,
+            "expositores_aprobados": aprobadas,
+            "cupos_disponibles": max(LIMITE_EXPOSITORES - aprobadas, 0),
+            "contadores": mapa_conteos,
+            "solicitudes": [serializar_solicitud(sol) for sol in filtradas],
+        }, status=status.HTTP_200_OK)
