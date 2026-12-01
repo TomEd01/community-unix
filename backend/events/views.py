@@ -13,10 +13,54 @@ from .serializers import SuperAdminMacroEventoSerializer, SuperAdminActividadSer
 
 CONTENEDOR_GENERAL_TITULO = "Actividades Generales UNIX"
 
+# Obtengo el número de control del usuario según el perfil asociado (alumno, externo o instructor).
+def obtener_numero_control_usuario(usuario):
+    if hasattr(usuario, 'alumno'):
+        return usuario.alumno.numero_control
+    if hasattr(usuario, 'externo'):
+        return usuario.externo.numero_control
+    if hasattr(usuario, 'instructor'):
+        return usuario.instructor.numero_control
+    # Retorno None cuando el usuario no tiene alguno de estos perfiles.
+    return None
+
+# Adapto los estados de las actividades al formato esperado por el frontend
+def estado_actividad_para_frontend(estado_db):
+    mapa = {
+        'publicada': 'publicado',
+        'finalizada': 'finalizado',
+        'cancelada': 'cancelado',
+    }
+    return mapa.get(estado_db, estado_db)
+
+# Convierte una solicitud de expositor en un diccionario serializable.
+def serializar_solicitud(sol):
+    # Incluyo incluyendo los datos de la actividad, el solicitante y la información del proceso de revisión.
+    return {
+        "solicitud_id": str(sol.id),
+        "actividad_id": str(sol.actividad_id),
+        "actividad_titulo": sol.actividad.titulo,
+        "actividad_tipo": tipo_para_frontend(sol.actividad.tipo),
+        "actividad_estado": estado_actividad_para_frontend(sol.actividad.estado),
+        "solicitante": {
+            "usuario_id": sol.usuario.id,
+            "nombre_completo": sol.usuario.nombre_completo,
+            "email": sol.usuario.email,
+            "rol": sol.usuario.rol,
+            "numero_control": obtener_numero_control_usuario(sol.usuario) or "Sin ID",
+        },
+        "tema_propuesto": sol.tema_propuesto,
+        "objetivo_platica": sol.objetivo_platica,
+        "experiencia": sol.experiencia or "",
+        "estado": sol.estado,
+        "revisado_por": sol.revisado_por.nombre_completo if sol.revisado_por else None,
+        "revisado_at": sol.revisado_at,
+        "created_at": sol.created_at,
+    }
+
+# Función para filtrar actividades según los permisos y la relación del usuario con ellas.
 def queryset_actividades_visibles(user):
     """
-    Filtra las actividades según los permisos y la relación del usuario con ellas.
-
     - Superusuarios: pueden consultar todas las actividades.
     - Usuarios generales: pueden consultar actividades públicas o finalizadas.
     - Instructores y expositores aprobados: pueden consultar sus actividades en borrador.
@@ -759,3 +803,34 @@ class CatalogoActividadesView(APIView):
             [serializar_actividad(act, usuario=user) for act in qs],
             status=status.HTTP_200_OK
         )
+    
+class DetalleActividadPublicaView(APIView):
+    """
+    Vista API para consultar el detalle de una actividad y la solicitud
+    de expositor asociada al usuario autenticado, respetando las reglas
+    de visibilidad y acceso.
+    """
+    permission_classes = [IsAuthenticated]
+
+    """
+    Obtengo y valido que el usuario tenga acceso a la actividad, recupera su información
+    serializada y consulta la solicitud de expositor del usuario autenticado,
+    si existe.
+    """
+    def get(self, request, actividad_id):
+        user = request.user
+        try:
+            actividad = queryset_actividades_visibles(user).get(id=actividad_id)
+        except Actividad.DoesNotExist:
+            return Response(
+                {"error": "La actividad no existe o no tienes permiso para verla."},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        data = serializar_actividad(actividad, usuario=user)
+        mi_sol = SolicitudExpositor.objects.filter(
+            actividad=actividad, usuario=user
+        ).select_related('actividad', 'usuario', 'revisado_por').first()
+        data["mi_solicitud"] = serializar_solicitud(mi_sol) if mi_sol else None
+
+        return Response(data, status=status.HTTP_200_OK)
