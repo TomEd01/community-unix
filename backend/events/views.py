@@ -377,12 +377,15 @@ class SuperAdminActividadesView(APIView):
 
     def get(self, request):
         filtro_tipo = normalizar_tipo_actividad(request.query_params.get('tipo') or '')
-        filtro_estado = (request.query_params.get('estado') or '').strip().lower()
+        filtro_estado = normalizar_estado_actividad(request.query_params.get('estado') or '')
         macro_evento_id = (request.query_params.get('macro_evento_id') or '').strip()
         solo_individuales = (request.query_params.get('solo_individuales') or '').strip().lower() == 'true'
 
+        # Precarga los expositores aprobados y calcula inscritos y solicitudes pendientes para cada actividad.
         actividades_qs = Actividad.objects.select_related(
-            'macro_evento', 'instructor__usuario', 'expositor__usuario'
+            'macro_evento', 'instructor__usuario'
+        ).prefetch_related(
+            obtener_prefetch_expositores()
         ).annotate(
             inscritos_actuales=Count('asistencias', distinct=True),
             solicitudes_pendientes=Count(
@@ -401,8 +404,12 @@ class SuperAdminActividadesView(APIView):
         elif solo_individuales:
             actividades_qs = actividades_qs.filter(macro_evento__titulo=CONTENEDOR_GENERAL_TITULO)
 
-        return Response([serializar_actividad(act) for act in actividades_qs], status=status.HTTP_200_OK)
-
+    # Evita agregar actividades a macroeventos que ya están finalizados o archivados.
+        return Response(
+            # Esta vista administrativa incluye el PIN de asistencia en la respuesta.
+            [serializar_actividad(act, incluir_pin=True) for act in actividades_qs],
+            status=status.HTTP_200_OK
+        )
     def post(self, request):
         serializer = SuperAdminActividadSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -415,7 +422,7 @@ class SuperAdminActividadesView(APIView):
                 macro_evento = MacroEvento.objects.get(id=macro_id)
             except MacroEvento.DoesNotExist:
                 return Response({"error": "El Evento padre indicado no existe."}, status=status.HTTP_404_NOT_FOUND)
-            if macro_evento.estado == 'finalizado':
+            if macro_evento.estado in ['finalizado', 'archivado']:
                 return Response(
                     {"error": "No se pueden agregar subeventos a un evento que ya está finalizado."},
                     status=status.HTTP_400_BAD_REQUEST
@@ -458,7 +465,7 @@ class SuperAdminActividadesView(APIView):
 
         return Response({
             "mensaje": f"Actividad '{nueva_act.titulo}' creada correctamente.",
-            "actividad": serializar_actividad(nueva_act),
+            "actividad": serializar_actividad(nueva_act, incluir_pin=True),
         }, status=status.HTTP_201_CREATED)
 
 class SuperAdminActividadDetailView(APIView):
