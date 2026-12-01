@@ -714,3 +714,48 @@ class DetalleMacroEventoPublicoView(APIView):
             serializar_macro_evento(evento, subeventos_filtrados=evento.subeventos_visibles, usuario=user),
             status=status.HTTP_200_OK
         )
+
+class CatalogoActividadesView(APIView):
+    """
+    Vista API para consultar el catálogo de actividades disponibles,
+    respetando las reglas de visibilidad y los permisos del usuario autenticado.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        """
+        Obtiene las actividades visibles para el usuario y permite aplicar
+        filtros por tipo, estado, macroevento, asignación y texto de búsqueda.
+
+        Devuelve las actividades encontradas junto con su información serializada.
+        """
+        user = request.user
+        filtro_tipo = normalizar_tipo_actividad(request.query_params.get('tipo') or '')
+        filtro_estado = normalizar_estado_actividad(request.query_params.get('estado') or '')
+        macro_evento_id = (request.query_params.get('macro_evento_id') or '').strip()
+        solo_individuales = (request.query_params.get('solo_individuales') or '').strip().lower() == 'true'
+        solo_mis_asignadas = (request.query_params.get('mis_asignadas') or '').strip().lower() == 'true'
+        busqueda = (request.query_params.get('q') or '').strip()
+
+        qs = queryset_actividades_visibles(user).order_by('-created_at')
+
+        if filtro_tipo:
+            qs = qs.filter(tipo=filtro_tipo)
+        if filtro_estado:
+            qs = qs.filter(estado=filtro_estado)
+        if macro_evento_id:
+            qs = qs.filter(macro_evento_id=macro_evento_id)
+        elif solo_individuales:
+            qs = qs.filter(macro_evento__titulo=CONTENEDOR_GENERAL_TITULO)
+        if solo_mis_asignadas:
+            qs = qs.filter(
+                Q(instructor__usuario=user) |
+                Q(solicitudes_expositor__usuario=user, solicitudes_expositor__estado='aprobada')
+            ).distinct()
+        if busqueda:
+            qs = qs.filter(Q(titulo__icontains=busqueda) | Q(descripcion__icontains=busqueda))
+
+        return Response(
+            [serializar_actividad(act, usuario=user) for act in qs],
+            status=status.HTTP_200_OK
+        )
