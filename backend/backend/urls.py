@@ -22,6 +22,10 @@ from events.views import (
     SuperAdminMacroEventoDetailView,
     SuperAdminActividadesView,
     SuperAdminActividadDetailView,
+    CatalogoMacroEventosView,
+    DetalleMacroEventoPublicoView,
+    CatalogoActividadesView,
+    DetalleActividadPublicaView,
 )
 
 urlpatterns = [
@@ -34,4 +38,10 @@ urlpatterns = [
     path('superadmin/macro-eventos/<uuid:macro_evento_id>/', SuperAdminMacroEventoDetailView.as_view(), name='superadmin-macro-evento-detail'),
     path('superadmin/actividades/', SuperAdminActividadesView.as_view(), name='superadmin-actividades'),
     path('superadmin/actividades/<uuid:actividad_id>/', SuperAdminActividadDetailView.as_view(), name='superadmin-actividad-detail'),
+
+    # Catálogo Público y Visibilidad por Rol
+    path('eventos/', CatalogoMacroEventosView.as_view(), name='catalogo-macro-eventos'),
+    path('eventos/<uuid:macro_evento_id>/', DetalleMacroEventoPublicoView.as_view(), name='detalle-macro-evento'),
+    path('actividades/', CatalogoActividadesView.as_view(), name='catalogo-actividades'),
+    path('actividades/<uuid:actividad_id>/', DetalleActividadPublicaView.as_view(), name='detalle-actividad'),
 ]
