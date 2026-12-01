@@ -26,6 +26,10 @@ from events.views import (
     DetalleMacroEventoPublicoView,
     CatalogoActividadesView,
     DetalleActividadPublicaView,
+    PostularExpositorView,
+    MisSolicitudesExpositorView,
+    GestionSolicitudesActividadView,
+    RevisarSolicitudExpositorView,
 )
 
 urlpatterns = [
@@ -44,4 +48,10 @@ urlpatterns = [
     path('eventos/<uuid:macro_evento_id>/', DetalleMacroEventoPublicoView.as_view(), name='detalle-macro-evento'),
     path('actividades/', CatalogoActividadesView.as_view(), name='catalogo-actividades'),
     path('actividades/<uuid:actividad_id>/', DetalleActividadPublicaView.as_view(), name='detalle-actividad'),
+
+    # Postulación y Gestión de Solicitudes de Expositor
+    path('actividades/<uuid:actividad_id>/postularse/', PostularExpositorView.as_view(), name='postular-expositor'),
+    path('mis-solicitudes/', MisSolicitudesExpositorView.as_view(), name='mis-solicitudes-expositor'),
+    path('actividades/<uuid:actividad_id>/solicitudes/', GestionSolicitudesActividadView.as_view(), name='gestion-solicitudes-actividad'),
+    path('solicitudes/<uuid:solicitud_id>/revisar/', RevisarSolicitudExpositorView.as_view(), name='revisar-solicitud-expositor'),
 ]
