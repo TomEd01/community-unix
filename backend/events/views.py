@@ -676,3 +676,41 @@ class CatalogoMacroEventosView(APIView):
             serializar_macro_evento(ev, subeventos_filtrados=ev.subeventos_visibles, usuario=user)
             for ev in eventos
         ], status=status.HTTP_200_OK)
+
+class DetalleMacroEventoPublicoView(APIView):
+    """
+    Vista API para consultar el detalle de un macroevento, aplicando
+    restricciones de acceso según el rol del usuario y la visibilidad
+    de sus actividades asociadas.
+    """
+    permission_classes = [IsAuthenticated]
+
+    # Obtengo el detalle de un macroevento mediante su identificador.
+    def get(self, request, macro_evento_id):
+        """
+        Filtra las actividades según los permisos del usuario, verifica la
+        existencia del evento y restringe el acceso a eventos en borrador
+        cuando el usuario no tiene actividades visibles asociadas.
+        """
+        user = request.user
+        subeventos_visibles = queryset_actividades_visibles(user)
+
+        try:
+            evento = MacroEvento.objects.prefetch_related(
+                Prefetch('actividades', queryset=subeventos_visibles, to_attr='subeventos_visibles')
+            ).annotate(
+                total_inscritos=Count('inscritos', distinct=True)
+            ).get(id=macro_evento_id)
+        except MacroEvento.DoesNotExist:
+            return Response({"error": "El evento no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+        if not user.is_superuser and evento.estado == 'borrador' and not evento.subeventos_visibles:
+            return Response(
+                {"error": "No tienes permiso para ver este evento en borrador."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        return Response(
+            serializar_macro_evento(evento, subeventos_filtrados=evento.subeventos_visibles, usuario=user),
+            status=status.HTTP_200_OK
+        )
