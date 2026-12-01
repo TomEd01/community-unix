@@ -474,7 +474,9 @@ class SuperAdminActividadDetailView(APIView):
     def get(self, request, actividad_id):
         try:
             actividad = Actividad.objects.select_related(
-                'macro_evento', 'instructor__usuario', 'expositor__usuario'
+                'macro_evento', 'instructor__usuario'
+            ).prefetch_related(
+                obtener_prefetch_expositores()
             ).annotate(
                 inscritos_actuales=Count('asistencias', distinct=True),
                 solicitudes_pendientes=Count(
@@ -486,19 +488,21 @@ class SuperAdminActividadDetailView(APIView):
         except Actividad.DoesNotExist:
             return Response({"error": "La actividad especificada no existe."}, status=status.HTTP_404_NOT_FOUND)
 
-        return Response(serializar_actividad(actividad), status=status.HTTP_200_OK)
+        return Response(serializar_actividad(actividad, incluir_pin=True), status=status.HTTP_200_OK)
 
     def patch(self, request, actividad_id):
         try:
             actividad = Actividad.objects.select_related(
-                'macro_evento', 'instructor__usuario', 'expositor__usuario'
+                'macro_evento', 'instructor__usuario'
+            ).prefetch_related(
+                obtener_prefetch_expositores()
             ).annotate(
                 inscritos_actuales=Count('asistencias', distinct=True)
             ).get(id=actividad_id)
         except Actividad.DoesNotExist:
             return Response({"error": "La actividad especificada no existe."}, status=status.HTTP_404_NOT_FOUND)
 
-        if actividad.estado == 'finalizado':
+        if actividad.estado in ['finalizada', 'cancelada']:
             return Response(
                 {"error": "Esta actividad ya fue finalizada y se encuentra en modo consulta histórica."},
                 status=status.HTTP_400_BAD_REQUEST
@@ -511,7 +515,7 @@ class SuperAdminActividadDetailView(APIView):
         # Validar regla combinada si la actividad es o será un Curso
         tipo_final = safe_data.get('tipo', actividad.tipo)
         estado_final = safe_data.get('estado', actividad.estado)
-        if tipo_final == 'curso' and estado_final == 'reclutando':
+        if tipo_final == 'Curso' and estado_final == 'reclutando':
             return Response(
                 {"error": "Los cursos no pueden tener estado 'reclutando'."},
                 status=status.HTTP_400_BAD_REQUEST
@@ -546,7 +550,7 @@ class SuperAdminActividadDetailView(APIView):
             actividad.contenido_bloques = safe_data['contenido_bloques']
 
         # Reglas de lugar y fecha_fin (forzar "En línea" y sin fecha_fin si es Curso)
-        if tipo_final == 'curso':
+        if tipo_final == 'Curso':
             actividad.lugar = "En línea"
             actividad.latitud_actividad = None
             actividad.longitud_actividad = None
@@ -574,7 +578,7 @@ class SuperAdminActividadDetailView(APIView):
         actividad.save()
         return Response({
             "mensaje": "Actividad actualizada correctamente.",
-            "actividad": serializar_actividad(actividad),
+            "actividad": serializar_actividad(actividad, incluir_pin=True),
         }, status=status.HTTP_200_OK)
 
     def delete(self, request, actividad_id):
@@ -583,7 +587,7 @@ class SuperAdminActividadDetailView(APIView):
         except Actividad.DoesNotExist:
             return Response({"error": "La actividad no existe."}, status=status.HTTP_404_NOT_FOUND)
 
-        if actividad.estado == 'finalizado':
+        if actividad.estado in ['finalizada', 'cancelada']:
             return Response(
                 {"error": "No se puede eliminar una actividad finalizada porque conserva su historial."},
                 status=status.HTTP_400_BAD_REQUEST
