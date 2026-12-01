@@ -920,3 +920,30 @@ class PostularExpositorView(APIView):
             "mensaje": "Tu solicitud de expositor fue enviada correctamente.",
             "solicitud": serializar_solicitud(nueva_solicitud),
         }, status=status.HTTP_201_CREATED)
+
+class MisSolicitudesExpositorView(APIView):
+    """
+    Vista API para consultar las solicitudes de expositor realizadas
+    por el usuario autenticado, permitiéndole dar seguimiento a su estado.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        """
+        Obtiene las solicitudes de expositor pertenecientes al usuario autenticado.
+
+        Permite filtrar los resultados por estado (pendiente, aprobada o rechazada)
+        y devuelve la información de cada solicitud en formato serializado,
+        ordenada desde la más reciente.
+        """
+        filtro_estado = (request.query_params.get('estado') or '').strip().lower()
+        qs = SolicitudExpositor.objects.filter(
+            usuario=request.user
+        ).select_related(
+            'actividad', 'usuario__alumno', 'usuario__externo', 'revisado_por'
+        ).order_by('-created_at')
+
+        if filtro_estado in ['pendiente', 'aprobada', 'rechazada']:
+            qs = qs.filter(estado=filtro_estado)
+
+        return Response([serializar_solicitud(sol) for sol in qs], status=status.HTTP_200_OK)
