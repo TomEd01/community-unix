@@ -1,5 +1,6 @@
 import uuid
 from django.db import models
+from django.conf import settings
 from accounts.models import Usuario, Instructor, Alumno
 
 
@@ -82,14 +83,15 @@ class SolicitudExpositor(models.Model):
         Actividad, on_delete=models.CASCADE, db_column='actividad_id', related_name='solicitudes_expositor'
     )
     usuario = models.ForeignKey(
-        Usuario, on_delete=models.CASCADE, db_column='usuario_id', related_name='postulaciones_expositor'
+        settings.AUTH_USER_MODEL, on_delete=models.RESTRICT, db_column='usuario_id', related_name='solicitudes_expositor'
     )
-    tema_propuesto = models.CharField(max_length=255)
+    tema_propuesto = models.CharField(max_length=100)
     objetivo_platica = models.TextField()
-    experiencia = models.TextField(null=True, blank=True)
-    estado = models.CharField(max_length=30, default='pendiente')  # pendiente, aprobada, rechazada
+    experiencia = models.TextField(blank=True, null=True)
+    estado = models.CharField(max_length=20, default='pendiente')
     revisado_por = models.ForeignKey(
-        Usuario, on_delete=models.SET_NULL, null=True, blank=True, db_column='revisado_por', related_name='solicitudes_revisadas'
+        settings.AUTH_USER_MODEL, on_delete=models.RESTRICT, db_column='revisado_por',
+        null=True, blank=True, related_name='solicitudes_revisadas'
     )
     revisado_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
