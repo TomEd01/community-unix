@@ -4,6 +4,7 @@ import '../theme/unix_theme.dart';
 import '../portal/dashboard.dart';
 import '../portal/courses.dart';
 import '../portal/events.dart';
+import 'widgets/unix_role_selector.dart';
 
 import 'dart:convert';
 
@@ -43,9 +44,6 @@ class _InstructorPageState extends State<InstructorPage> {
   static Color get border => UnixColors.border;
 
   static const orange = Color(0xFFFF8A24);
-
-  static Color get blue =>
-      UnixColors.adapt(const Color(0xFF2796FF));
 
   static Color get muted =>
       UnixColors.adapt(const Color(0xFF91A9BE));
@@ -228,16 +226,28 @@ class _InstructorPageState extends State<InstructorPage> {
   // ============================================================
 
   Future<void> _cambiarRol() async {
-    if (_loadingName || _loggingOut || !_esSuperAdmin) {
+    if (!_esSuperAdmin ||
+        _loadingName ||
+        _loggingOut) {
       return;
     }
 
-    // Consultar nuevamente el permiso antes de abrir la vista.
+    final destino = await showUnixRoleSelector(
+      context,
+      currentRole: 'instructor',
+      originalRole: 'instructor',
+    );
+
+    if (!mounted ||
+        destino != 'superadmin' ||
+        _loadingName) {
+      return;
+    }
+
     await _cargarNombre(mostrarError: true);
 
     if (!mounted ||
         !_esSuperAdmin ||
-        _loadingName ||
         _loggingOut) {
       return;
     }
@@ -507,30 +517,7 @@ class _InstructorPageState extends State<InstructorPage> {
           if (_esSuperAdmin && !_loadingName)
             PopupMenuItem<String>(
               value: 'cambiar_rol',
-
-              child: Row(
-                children: [
-                  const Icon(
-                    Icons.admin_panel_settings_outlined,
-                    color: orange,
-                    size: 22,
-                  ),
-
-                  const SizedBox(width: 10),
-
-                  const Expanded(
-                    child: Text('Super Admin'),
-                  ),
-
-                  IgnorePointer(
-                    child: Switch(
-                      value: false,
-                      activeColor: orange,
-                      onChanged: (_) {},
-                    ),
-                  ),
-                ],
-              ),
+              child: unixRoleMenuLabel(),
             ),
 
           PopupMenuItem<String>(

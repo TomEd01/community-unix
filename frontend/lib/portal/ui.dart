@@ -78,7 +78,8 @@ Widget emptyPanel(String message) => panel(
 class PortalScaffold extends StatelessWidget {
   final String title;
   final Widget child;
-  const PortalScaffold({super.key, required this.title, required this.child});
+  final bool showDataNotice;
+  const PortalScaffold({super.key, required this.title, required this.child, this.showDataNotice = true});
   @override
   Widget build(BuildContext context) {
     UnixTheme.watch(context);
@@ -92,7 +93,7 @@ class PortalScaffold extends StatelessWidget {
             constraints: const BoxConstraints(maxWidth: 1150),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [portalDataNotice(), child],
+              children: [if (showDataNotice) portalDataNotice(), child],
             ),
           ),
         ),
@@ -110,3 +111,6 @@ Widget portalDataNotice() => !PortalApi.useExamples
           style: TextStyle(color: UnixColors.muted, fontSize: 12),
         ),
       );
+
+
+

@@ -38,50 +38,161 @@ class PortalApi {
     throw Exception('Conexión pendiente con Backend/ABD para esta sección.');
   }
 
-  static Future<Map<String, dynamic>> _fetchEventCatalog() async {
-    final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('jwt_token')?.trim();
+  static Future<Map<String, dynamic>> _fetchEventCatalog() async =>
+      Map<String, dynamic>.from(await adminRequest(_catalogPath) as Map);
+
+  // Rutas administrativas reales. El modo de ejemplo sigue reservado a
+  // las pantallas de participación que aún no tienen endpoints.
+  static Future<dynamic> adminRequest(
+    String path, {
+    String method = 'GET',
+    Map<String, dynamic>? data,
+    Map<String, String>? query,
+  }) async {
+    final token = (await SharedPreferences.getInstance())
+        .getString('jwt_token')?.trim();
     if (token == null || token.isEmpty) {
-      throw Exception('Inicia sesión como Super Admin para cargar el catálogo.');
+      throw Exception('Inicia sesión para continuar.');
     }
 
-    final url = Uri.parse(_backendUrl).resolve(_catalogPath);
-    final http.Response response;
-    try {
-      response = await http.get(
-        url,
-        headers: {
-          'Accept': 'application/json',
-          'Authorization': 'Bearer $token',
-        },
-      ).timeout(const Duration(seconds: 15));
-    } on http.ClientException {
-      throw Exception('No se pudo conectar a Django en ${url.origin}.');
-    }
+    final url = Uri.parse(_backendUrl).resolve(path)
+        .replace(queryParameters: query);
+    final headers = {
+      'Accept': 'application/json',
+      'Authorization': 'Bearer $token',
+      if (data != null) 'Content-Type': 'application/json',
+    };
+    final request = http.Request(method, url)..headers.addAll(headers);
+    if (data != null) request.body = jsonEncode(data);
+    final response = await (() async {
+      final streamed = await request.send();
+      return http.Response.fromStream(streamed);
+    })().timeout(const Duration(seconds: 20));
 
-    if (response.statusCode == 401 || response.statusCode == 403) {
-      throw Exception(
-        'Django rechazó el acceso al catálogo (${response.statusCode}). '
-        'Vuelve a iniciar sesión como Super Admin.',
-      );
+    final body = utf8.decode(response.bodyBytes);
+    dynamic decoded;
+    if (body.isNotEmpty) {
+      try {
+        decoded = jsonDecode(body);
+      } on FormatException {
+        throw Exception('Respuesta inesperada de Django (HTTP ${response.statusCode}).');
+      }
     }
-    if (response.statusCode != 200) {
-      throw Exception('No se pudo cargar el catálogo (HTTP ${response.statusCode}).');
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw Exception('HTTP ${response.statusCode}: ${decoded ?? 'Error de conexión'}');
     }
+    return decoded;
+  }
 
-    final Object? catalog;
-    try {
-      catalog = jsonDecode(utf8.decode(response.bodyBytes));
-    } on FormatException {
-      throw Exception('Django no devolvió un catálogo en formato JSON.');
-    }
-    if (catalog is! Map<String, dynamic> ||
-        catalog['lugares_itc'] is! List ||
-        catalog['instructores'] is! List ||
-        catalog['alumnos_expositores'] is! List) {
-      throw Exception('La respuesta del catálogo tiene un formato inesperado.');
-    }
-    return catalog;
+  static String apiType(dynamic value) {
+    final type = value.toString().trim().toLowerCase();
+    return type == 'exposición' || type == 'exposicion' ? 'foro' : type;
+  }
+
+  static String uiType(dynamic value) => switch (apiType(value)) {
+    'curso' => 'Curso',
+    'taller' => 'Taller',
+    'foro' => 'Exposición',
+    _ => 'Evento',
+  };
+
+  static Map<String, dynamic> adminRecord(Map<String, dynamic> raw) {
+    final macro = raw['actividad_id'] == null;
+    final state = (raw['estado'] ?? 'borrador').toString();
+    final instructor = raw['instructor'];
+    return {
+      ...raw,
+      'id': macro ? raw['macro_evento_id'] : raw['actividad_id'],
+      'tipo': macro ? 'Evento' : uiType(raw['tipo']),
+      'estado': state.isEmpty ? 'Borrador' : state[0].toUpperCase() + state.substring(1),
+      'fecha': raw['fecha_inicio'],
+      'cupo': raw['cupo_maximo'] ?? 0,
+      'cupo_ilimitado': !macro && raw['cupo_ilimitado'] == true,
+      'inscritos': raw['inscritos_actuales'] ?? raw['total_inscritos'] ?? 0,
+      'disponibles': raw['lugares_disponibles'],
+      'publicado': state == 'publicado',
+      'encargados': [
+        if (instructor is Map)
+          {...instructor, 'id': instructor['instructor_id'], 'nombre': instructor['nombre_completo']},
+      ],
+      if (macro)
+        'subeventos': records(raw['subeventos'] ?? []).map(adminRecord).toList(),
+    };
+  }
+
+  static String adminPath(dynamic type, [Object? id]) {
+    final collection = apiType(type) == 'evento' ? 'macro-eventos' : 'actividades';
+    return '/superadmin/$collection/${id == null ? '' : '$id/'}';
+  }
+
+  static Future<List<Map<String, dynamic>>> adminList(String type) async {
+    final macro = apiType(type) == 'evento';
+    final data = await adminRequest(
+      adminPath(type),
+      query: macro ? null : {'tipo': apiType(type), 'solo_individuales': 'true'},
+    );
+    return records(data).map(adminRecord).toList();
+  }
+
+  static Future<Map<String, dynamic>> adminDetail(Object id, String type) async =>
+      adminRecord(Map<String, dynamic>.from(await adminRequest(adminPath(type, id)) as Map));
+
+  static Map<String, dynamic> activityPayload(Map<String, dynamic> data) {
+    final type = apiType(data['tipo']);
+    final unlimited = data['cupo_ilimitado'] == true;
+    final ids = data['encargados_ids'] as List? ?? [];
+    final subevent = data['es_subevento'] == true;
+    final instructor = ids.isEmpty ? null : ids.single;
+    return {
+      'titulo': data['titulo'],
+      'descripcion': data['descripcion'] ?? '',
+      'tipo': type,
+      'estado': data['estado'].toString().toLowerCase(),
+      'fecha_inicio': data['fecha'],
+      'fecha_fin': type == 'curso' ? null : data['fecha_fin'],
+      'lugar': type == 'curso' ? 'En línea' : data['lugar'],
+      'cupo_ilimitado': unlimited,
+      'cupo_maximo': unlimited ? null : data['cupo'],
+      'instructor_id': instructor,
+      if (!subevent && data['puntos_xp'] != null) 'puntos_xp': data['puntos_xp'],
+      if (data.containsKey('contenido_bloques')) 'contenido_bloques': data['contenido_bloques'],
+      if (data.containsKey('pin_asistencia')) 'pin_asistencia': data['pin_asistencia'],
+    };
+  }
+
+  static Future<void> saveAdmin(Map<String, dynamic> data, {Object? id}) async {
+    final macro = apiType(data['tipo']) == 'evento';
+    final payload = macro ? <String, dynamic>{
+      'titulo': data['titulo'],
+      'descripcion': data['descripcion'] ?? '',
+      'estado': data['estado'].toString().toLowerCase(),
+      'fecha_inicio': data['fecha'],
+      'fecha_fin': data['fecha_fin'],
+      if (id == null)
+        'subeventos': records(data['subeventos'] ?? []).map(
+          (sub) => activityPayload({...sub, 'es_subevento': true,
+            if (data['estado'] == 'Finalizado') 'estado': 'Finalizado'}),
+        ).toList(),
+    } : activityPayload(data);
+    await adminRequest(adminPath(data['tipo'], id),
+        method: id == null ? 'POST' : 'PATCH', data: payload);
+  }
+
+  static Future<Map<String, dynamic>> saveSubevent(
+    Object macroId, Map<String, dynamic> data, {Object? id}
+  ) async {
+    final result = await adminRequest(adminPath(data['tipo'], id),
+      method: id == null ? 'POST' : 'PATCH',
+      data: {
+        ...activityPayload({...data, 'es_subevento': true}),
+        if (id == null) 'macro_evento_id': macroId,
+      },
+    );
+    return adminRecord(Map<String, dynamic>.from(result['actividad'] as Map));
+  }
+
+  static Future<void> deleteAdmin(Object id, String type) async {
+    await adminRequest(adminPath(type, id), method: 'DELETE');
   }
 
   // Adaptadores de creación. Los mapas de demostración son internos;
@@ -93,14 +204,8 @@ class PortalApi {
     };
   }
 
-  static Future<void> createActivity(Map<String, dynamic> data) async {
-    final course = data['tipo'] == 'Curso';
-    await request(
-      course ? 'cursos/' : 'eventos/',
-      method: 'POST',
-      data: {...data, if (course) 'publicado': data['estado'] == 'Publicado'},
-    );
-  }
+  static Future<void> createActivity(Map<String, dynamic> data) =>
+      saveAdmin(data);
 
   static Future<void> upload(int module, String name, Uint8List bytes) async {
     if (useExamples) {
@@ -115,3 +220,6 @@ class PortalApi {
 List<Map<String, dynamic>> records(dynamic value) =>
     (value as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
 String errorText(Object e) => e.toString().replaceFirst('Exception: ', '');
+
+
+
