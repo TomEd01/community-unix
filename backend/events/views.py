@@ -1,4 +1,5 @@
 from django.db import transaction, IntegrityError
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
@@ -14,7 +15,8 @@ from .serializers import (
     SuperAdminActividadSerializer,
     normalizar_tipo_actividad,
     normalizar_estado_actividad,
-    CrearSolicitudExpositorSerializer
+    CrearSolicitudExpositorSerializer,
+    RevisarSolicitudExpositorSerializer
 )
 
 CONTENEDOR_GENERAL_TITULO = "Actividades Generales UNIX"
@@ -1026,4 +1028,118 @@ class GestionSolicitudesActividadView(APIView):
             "cupos_disponibles": max(LIMITE_EXPOSITORES - aprobadas, 0),
             "contadores": mapa_conteos,
             "solicitudes": [serializar_solicitud(sol) for sol in filtradas],
+        }, status=status.HTTP_200_OK)
+
+class RevisarSolicitudExpositorView(APIView):
+    """
+    Vista API para aprobar o rechazar solicitudes de expositores.
+
+    Gestiona la revisión de solicitudes mediante transacciones atómicas,
+    controlando el límite máximo de expositores y el rechazo automático
+    de las solicitudes pendientes cuando se completa el cupo.
+    """
+    permission_classes = [IsAuthenticated]
+
+    # Procesa la aprobación o el rechazo de una solicitud de expositor.
+    def patch(self, request, solicitud_id):
+        """
+        Valida la acción solicitada, los permisos del usuario y el estado de
+        la actividad y de la solicitud. Utiliza bloqueos transaccionales para
+        evitar aprobaciones concurrentes que superen el límite de cupos.
+
+        Al completar el cupo máximo, rechaza automáticamente las solicitudes
+        pendientes restantes y actualiza el estado de la actividad.
+        """
+        serializer = RevisarSolicitudExpositorSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        accion = serializer.validated_data['accion']
+
+        with transaction.atomic():
+            try:
+                solicitud = SolicitudExpositor.objects.select_for_update().select_related(
+                    'actividad__instructor__usuario',
+                    'usuario__alumno',
+                    'usuario__externo',
+                ).get(id=solicitud_id)
+            except SolicitudExpositor.DoesNotExist:
+                return Response({"error": "La solicitud especificada no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+           # Bloquea la actividad para evitar aprobaciones concurrentes que superen el límite de expositores. # Bloqueo la fila de la actividad para evitar condiciones de carrera al aprobar el cupo #10
+            actividad = Actividad.objects.select_for_update().select_related(
+                'instructor__usuario'
+            ).get(id=solicitud.actividad_id)
+
+            if not puede_gestionar_actividad(request.user, actividad):
+                return Response(
+                    {"error": "No tienes permiso para revisar solicitudes de esta actividad."},
+                    status=status.HTTP_403_FORBIDDEN
+                )
+
+            if actividad.estado in ['finalizada', 'cancelada']:
+                return Response(
+                    {"error": "No se pueden revisar solicitudes de una actividad finalizada."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            if solicitud.estado != 'pendiente':
+                return Response(
+                    {"error": f"Esta solicitud ya fue {solicitud.estado} previamente."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            ahora = timezone.now()
+            auto_rechazadas = 0
+
+            if accion == 'rechazar':
+                solicitud.estado = 'rechazada'
+                solicitud.revisado_por = request.user
+                solicitud.revisado_at = ahora
+                solicitud.save(update_fields=['estado', 'revisado_por', 'revisado_at'])
+                aprobadas_actuales = SolicitudExpositor.objects.filter(
+                    actividad=actividad, estado='aprobada'
+                ).count()
+                mensaje = f"Solicitud de {solicitud.usuario.nombre_completo} rechazada."
+            else:
+                aprobadas_previas = SolicitudExpositor.objects.filter(
+                    actividad=actividad, estado='aprobada'
+                ).count()
+
+                if aprobadas_previas >= LIMITE_EXPOSITORES:
+                    return Response(
+                        {"error": f"Ya se alcanzó el límite máximo de {LIMITE_EXPOSITORES} expositores aprobados."},
+                        status=status.HTTP_400_BAD_REQUEST
+                    )
+
+                solicitud.estado = 'aprobada'
+                solicitud.revisado_por = request.user
+                solicitud.revisado_at = ahora
+                solicitud.save(update_fields=['estado', 'revisado_por', 'revisado_at'])
+
+                aprobadas_actuales = aprobadas_previas + 1
+                mensaje = f"Solicitud aprobada. {solicitud.usuario.nombre_completo} ya es expositor de la actividad."
+
+                # Al completar el cupo máximo, rechaza las solicitudes pendientes y finaliza el proceso de reclutamiento.
+                if aprobadas_actuales >= LIMITE_EXPOSITORES:
+                    auto_rechazadas = SolicitudExpositor.objects.filter(
+                        actividad=actividad,
+                        estado='pendiente'
+                    ).update(
+                        estado='rechazada',
+                        revisado_por=request.user,
+                        revisado_at=ahora,
+                    )
+                    if actividad.estado == 'reclutando':
+                        actividad.estado = 'borrador'
+                        actividad.save(update_fields=['estado'])
+                    mensaje += f" Cupo completo ({LIMITE_EXPOSITORES}/{LIMITE_EXPOSITORES}): se rechazaron automáticamente {auto_rechazadas} solicitudes restantes y la actividad pasó a borrador."
+
+        solicitud.refresh_from_db()
+        return Response({
+            "mensaje": mensaje,
+            "actividad_estado": estado_actividad_para_frontend(actividad.estado),
+            "cupo_expositores_max": LIMITE_EXPOSITORES,
+            "expositores_aprobados": aprobadas_actuales,
+            "cupos_disponibles": max(LIMITE_EXPOSITORES - aprobadas_actuales, 0),
+            "auto_rechazadas": auto_rechazadas,
+            "solicitud": serializar_solicitud(solicitud),
         }, status=status.HTTP_200_OK)
