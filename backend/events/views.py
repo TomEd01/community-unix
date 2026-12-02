@@ -1003,6 +1003,17 @@ class CatalogoActividadesView(APIView):
                     status=status.HTTP_400_BAD_REQUEST
                 )
             qs = qs.filter(estado=filtro_estado)
+
+        # Valido la dificultad solicitada antes de filtrar el catálogo.
+        raw_dificultad = (request.query_params.get('dificultad') or '').strip().lower()
+        if raw_dificultad and raw_dificultad != 'todos':
+            if raw_dificultad not in DIFICULTADES_VALIDAS:
+                return Response(
+                    {"error": f"Dificultad inválida: '{raw_dificultad}'. Valores permitidos: basico, intermedio, avanzado."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+            qs = qs.filter(dificultad=raw_dificultad)
+
         if macro_evento_id:
             qs = qs.filter(macro_evento_id=macro_evento_id)
         elif solo_individuales:
@@ -1015,8 +1026,10 @@ class CatalogoActividadesView(APIView):
         if busqueda:
             qs = qs.filter(Q(titulo__icontains=busqueda) | Q(descripcion__icontains=busqueda))
 
+        # Calculo el nivel una sola vez y reutilizo el resumen en cada actividad.
+        resumen_nivel = obtener_resumen_nivel_usuario(user)
         return Response(
-            [serializar_actividad(act, usuario=user) for act in qs],
+            [serializar_actividad(act, usuario=user, resumen_nivel=resumen_nivel) for act in qs],
             status=status.HTTP_200_OK
         )
     
