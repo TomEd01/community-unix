@@ -43,7 +43,7 @@ class _PortalCoursesState extends State<PortalCourses> {
 
     try {
       final data = records(
-        widget.adminMode ? await PortalApi.adminList('Curso') : await PortalApi.request('cursos/'),
+        await PortalApi.publicList('Curso'),
       );
 
       if (mounted) {
@@ -183,7 +183,6 @@ class _PortalCoursesState extends State<PortalCourses> {
     final courses = _courses
         .where(
           (c) =>
-              (widget.adminMode || c['publicado'] == true) &&
               '${c['titulo']}'.toLowerCase().contains(_query),
         )
         .toList();
@@ -498,7 +497,7 @@ class _PortalCoursesState extends State<PortalCourses> {
                           ),
                         ),
                       ),
-                      if (xp != null) ...[
+                      if (xp != null && (widget.adminMode || course['genera_xp'] == true)) ...[
                         const SizedBox(width: 8),
                         Container(
                           padding: const EdgeInsets.symmetric(
@@ -533,7 +532,7 @@ class _PortalCoursesState extends State<PortalCourses> {
                     ),
                   ),
                   const SizedBox(height: 15),
-                  if (!widget.adminMode) ...[
+                  if (!widget.adminMode && rawProgress is num) ...[
                     ClipRRect(
                       borderRadius: BorderRadius.circular(20),
                       child: LinearProgressIndicator(
@@ -568,9 +567,7 @@ class _PortalCoursesState extends State<PortalCourses> {
                                 await Navigator.push(
                                   context,
                                   MaterialPageRoute(
-                                    builder: (_) => widget.adminMode
-                                        ? EventDetail(id: course['id'], type: 'Curso', adminMode: true)
-                                        : CourseDetail(id: course['id']),
+                                    builder: (_) => EventDetail(id: course['id'], type: 'Curso', adminMode: widget.adminMode),
                                   ),
                                 );
                                 if (mounted) _load();
@@ -581,7 +578,7 @@ class _PortalCoursesState extends State<PortalCourses> {
                               : Icons.play_arrow_rounded,
                           size: 17,
                         ),
-                        label: Text(widget.adminMode ? 'Ver curso' : 'Continuar'),
+                        label: Text('Ver curso'),
                         style: FilledButton.styleFrom(
                           backgroundColor: const Color(0xFF2563EB),
                           foregroundColor: Colors.white,
@@ -600,7 +597,7 @@ class _PortalCoursesState extends State<PortalCourses> {
                       ),
                       if (widget.adminMode) ...[
                         OutlinedButton.icon(
-                          onPressed: _deleting || course['estado'] == 'Finalizado' ? null : () => _edit(course),
+                          onPressed: _deleting || course['solo_lectura'] == true ? null : () => _edit(course),
                           icon: const Icon(Icons.edit_outlined, size: 16),
                           label: const Text('Editar'),
                           style: OutlinedButton.styleFrom(
@@ -620,7 +617,7 @@ class _PortalCoursesState extends State<PortalCourses> {
                           ),
                         ),
                         OutlinedButton.icon(
-                          onPressed: _deleting || course['estado'] == 'Finalizado' ? null : () => _deleteCourse(course),
+                          onPressed: _deleting || course['solo_lectura'] == true ? null : () => _deleteCourse(course),
                           icon: const Icon(Icons.delete_outline, size: 16),
                           label: const Text('Eliminar'),
                           style: OutlinedButton.styleFrom(
@@ -1793,6 +1790,3 @@ class _ModuleFormState extends State<_ModuleForm> {
     );
   }
 }
-
-
-
