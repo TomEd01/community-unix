@@ -2,6 +2,7 @@ import '../../backend_config.dart';
 import '../../theme/unix_theme.dart';
 import 'dart:async';
 import 'dart:convert';
+import '../widgets/unix_level_badge.dart';
 
 import 'package:flutter/material.dart';
 import 'package:blobatar/flutter.dart';
@@ -570,6 +571,13 @@ class _InstructorPerfilPageState extends State<InstructorPerfilPage> {
             ),
           ),
           SizedBox(height: 10),
+
+          UnixLevelBadge(
+            nivel: _perfil['nivel'],
+          ),
+          const SizedBox(height: 12),
+
+
           SelectableText(
             'ID: ${id.isEmpty ? '—' : id}',
             textAlign: TextAlign.center,

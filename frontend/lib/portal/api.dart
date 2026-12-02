@@ -98,7 +98,13 @@ class PortalApi {
 
   static Map<String, dynamic> adminRecord(Map<String, dynamic> raw) {
     final macro = raw['actividad_id'] == null;
-    final state = (raw['estado'] ?? 'borrador').toString();
+    final state = switch ((raw['estado'] ?? 'borrador').toString().toLowerCase()) {
+      'publicada' => 'publicado',
+      'finalizada' => 'finalizado',
+      'cancelada' => 'cancelado',
+      'reclutando' => 'reclutando',
+      final value => value,
+    };
     final instructor = raw['instructor'];
     return {
       ...raw,
@@ -111,6 +117,7 @@ class PortalApi {
       'inscritos': raw['inscritos_actuales'] ?? raw['total_inscritos'] ?? 0,
       'disponibles': raw['lugares_disponibles'],
       'publicado': state == 'publicado',
+      'solo_lectura': raw['solo_lectura'] == true || ['finalizado', 'cancelado'].contains(state),
       'encargados': [
         if (instructor is Map)
           {...instructor, 'id': instructor['instructor_id'], 'nombre': instructor['nombre_completo']},
@@ -137,6 +144,65 @@ class PortalApi {
   static Future<Map<String, dynamic>> adminDetail(Object id, String type) async =>
       adminRecord(Map<String, dynamic>.from(await adminRequest(adminPath(type, id)) as Map));
 
+  static Future<List<Map<String, dynamic>>> publicList(
+    String type, {bool assignedOnly = false}
+  ) async {
+    final macro = apiType(type) == 'evento';
+    final response = await adminRequest(
+      macro ? '/eventos/' : '/actividades/',
+      query: macro ? null : {
+        'tipo': apiType(type),
+        if (!assignedOnly) 'solo_individuales': 'true',
+        if (assignedOnly) 'mis_asignadas': 'true',
+      },
+    );
+    return records(response).map(adminRecord).toList();
+  }
+
+  static Future<Map<String, dynamic>> publicDetail(Object id, String type) async {
+    final path = apiType(type) == 'evento' ? '/eventos/$id/' : '/actividades/$id/';
+    return adminRecord(Map<String, dynamic>.from(await adminRequest(path) as Map));
+  }
+
+  static Future<String> originalRole() async {
+    final profile = await adminRequest('/api/auth/perfil/me/');
+    return (profile['rol'] ?? profile['Rol'] ?? '').toString().trim().toLowerCase();
+  }
+
+  static Future<void> applyForActivity(Object id, Map<String, dynamic> data) async {
+    await adminRequest('/actividades/$id/postularse/', method: 'POST', data: data);
+  }
+
+  static Future<List<Map<String, dynamic>>> myApplications({String? state}) async {
+    final response = await adminRequest('/mis-solicitudes/',
+      query: state == null ? null : {'estado': state},
+    );
+    if (response is List) return records(response);
+    if (response is Map) {
+      final items = response['solicitudes'] ?? response['results'];
+      if (items is List) return records(items);
+    }
+    throw Exception('Formato de solicitudes inesperado.');
+  }
+
+  static Future<Map<String, dynamic>> activityApplications(
+    Object id, {String? state, String query = ''}
+  ) async {
+    return Map<String, dynamic>.from(await adminRequest(
+      '/actividades/$id/solicitudes/',
+      query: {
+        if (state != null) 'estado': state,
+        if (query.trim().isNotEmpty) 'q': query.trim(),
+      },
+    ) as Map);
+  }
+
+  static Future<Map<String, dynamic>> reviewApplication(Object id, String action) async {
+    return Map<String, dynamic>.from(await adminRequest(
+      '/solicitudes/$id/revisar/', method: 'PATCH', data: {'accion': action},
+    ) as Map);
+  }
+
   static Map<String, dynamic> activityPayload(Map<String, dynamic> data) {
     final type = apiType(data['tipo']);
     final unlimited = data['cupo_ilimitado'] == true;
@@ -147,6 +213,7 @@ class PortalApi {
       'titulo': data['titulo'],
       'descripcion': data['descripcion'] ?? '',
       'tipo': type,
+      if (data['dificultad'] != null) 'dificultad': data['dificultad'],
       'estado': data['estado'].toString().toLowerCase(),
       'fecha_inicio': data['fecha'],
       'fecha_fin': type == 'curso' ? null : data['fecha_fin'],
@@ -165,6 +232,7 @@ class PortalApi {
     final payload = macro ? <String, dynamic>{
       'titulo': data['titulo'],
       'descripcion': data['descripcion'] ?? '',
+      if (data['dificultad'] != null) 'dificultad': data['dificultad'],
       'estado': data['estado'].toString().toLowerCase(),
       'fecha_inicio': data['fecha'],
       'fecha_fin': data['fecha_fin'],
@@ -220,6 +288,3 @@ class PortalApi {
 List<Map<String, dynamic>> records(dynamic value) =>
     (value as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
 String errorText(Object e) => e.toString().replaceFirst('Exception: ', '');
-
-
-
