@@ -20,6 +20,10 @@ from .serializers import (
     TIPOS_ACTIVIDAD_VALIDOS_DB,
     ESTADOS_ACTIVIDAD_VALIDOS_DB,
 )
+from .niveles import (
+    evaluar_elegibilidad_actividad,
+    obtener_info_dificultad,
+)
 
 CONTENEDOR_GENERAL_TITULO = "Actividades Generales UNIX"
 LIMITE_EXPOSITORES = 10
@@ -160,8 +164,8 @@ def obtener_contenedor_por_defecto(usuario_admin):
     )
     return contenedor
 
-def serializar_actividad(act):
-    """Formato único usado por las tarjetas, la vista Editar y la previsualización Ver."""
+def serializar_actividad(act, usuario=None, incluir_pin=False, resumen_nivel=None):
+    """Serializa la actividad y, opcionalmente, añade datos para el usuario y la gestión administrativa."""
     inscritos = getattr(act, 'inscritos_actuales', None)
     if inscritos is None:
         inscritos = act.asistencias.count()
@@ -170,13 +174,39 @@ def serializar_actividad(act):
     if pendientes is None:
         pendientes = act.solicitudes_expositor.filter(estado='pendiente').count()
 
+    aprobados_qs = getattr(act, 'expositores_aprobados_list', None)
+    if aprobados_qs is None:
+        aprobados_qs = list(
+            act.solicitudes_expositor.filter(estado='aprobada').select_related(
+                'usuario__alumno', 'usuario__externo'
+            ).order_by('revisado_at')
+        )
+
+    expositores_data = [
+        {
+            "solicitud_id": str(sol.id),
+            "usuario_id": sol.usuario.id,
+            "nombre_completo": sol.usuario.nombre_completo,
+            "rol": sol.usuario.rol,
+            "numero_control": obtener_numero_control_usuario(sol.usuario),
+            "tema_propuesto": sol.tema_propuesto,
+        }
+        for sol in aprobados_qs
+    ]
+
     cupo_max = act.cupo_maximo
     disponibles = max(cupo_max - inscritos, 0) if cupo_max is not None else None
     porcentaje = min(round((inscritos / cupo_max) * 100), 100) if cupo_max else 0
     tipo_front = tipo_para_frontend(act.tipo)
+    estado_front = estado_actividad_para_frontend(act.estado)
     es_subevento = bool(act.macro_evento and act.macro_evento.titulo != CONTENEDOR_GENERAL_TITULO)
+    # Expone la dificultad y el XP mínimo requerido para que el cliente pueda informar al usuario.
+    info_dificultad = obtener_info_dificultad(getattr(act, 'dificultad', 'basico'))
 
-    return {
+    total_aprobados = len(expositores_data)
+    cupos_exp_disponibles = max(LIMITE_EXPOSITORES - total_aprobados, 0)
+
+    data = {
         "actividad_id": str(act.id),
         "macro_evento_id": str(act.macro_evento_id),
         "macro_evento_titulo": act.macro_evento.titulo if act.macro_evento else None,
@@ -184,7 +214,11 @@ def serializar_actividad(act):
         "titulo": act.titulo,
         "descripcion": act.descripcion,
         "tipo": tipo_front,
-        "estado": act.estado,
+        "estado": estado_front,
+        "dificultad": info_dificultad["dificultad"],
+        "dificultad_etiqueta": info_dificultad["dificultad_etiqueta"],
+        "xp_minimo_requerido": info_dificultad["xp_minimo_requerido"],
+        "solo_lectura": act.estado in ['finalizada', 'cancelada'],
         "lugar": act.lugar,
         "latitud_actividad": act.latitud_actividad,
         "longitud_actividad": act.longitud_actividad,
@@ -197,7 +231,6 @@ def serializar_actividad(act):
         "lugares_disponibles": disponibles,
         "porcentaje_ocupacion": porcentaje,
         "puntos_xp": act.puntos_xp,
-        "pin_asistencia": act.pin_asistencia,
         "contenido_bloques": act.contenido_bloques,
         "instructor": {
             "instructor_id": act.instructor.id,
@@ -206,15 +239,53 @@ def serializar_actividad(act):
             "numero_control": act.instructor.numero_control,
             "email": act.instructor.usuario.email,
         } if act.instructor else None,
-        "expositor": {
-            "expositor_id": act.expositor.id,
-            "usuario_id": act.expositor.usuario.id,
-            "nombre_completo": act.expositor.usuario.nombre_completo,
-            "numero_control": act.expositor.numero_control,
-        } if act.expositor else None,
+        "expositores": expositores_data,
+        "cupo_expositores_max": LIMITE_EXPOSITORES,
+        "expositores_aprobados": total_aprobados,
+        "cupos_expositores_disponibles": cupos_exp_disponibles,
         "solicitudes_pendientes": pendientes,
-        "permite_solicitudes": tipo_front in ["taller", "foro"],
+        "permite_solicitudes": tipo_front in ['taller', 'foro'],
     }
+
+    if incluir_pin:
+        data["pin_asistencia"] = act.pin_asistencia
+
+    if usuario is not None:
+        # Añade permisos y elegibilidad personalizados para el usuario autenticado.
+        rol_usuario = (usuario.rol or '').capitalize()
+        es_encargado = puede_gestionar_actividad(usuario, act)
+        es_expositor_aprobado = any(e["usuario_id"] == usuario.id for e in expositores_data)
+
+        data["es_encargado"] = es_encargado
+        data["es_expositor_aprobado"] = es_expositor_aprobado
+        data["puede_gestionar_solicitudes"] = es_encargado and tipo_front in ['taller', 'foro']
+        data["puede_postularse"] = (
+            rol_usuario in ['Alumno', 'Externo']
+            and tipo_front in ['taller', 'foro']
+            and act.estado == 'reclutando'
+            and cupos_exp_disponibles > 0
+            and not es_expositor_aprobado
+        )
+        # Los instructores pueden participar en cursos/foros, pero sin generar XP ni créditos
+        data["genera_xp"] = rol_usuario == 'Alumno'
+
+        ya_inscrito = act.asistencias.filter(usuario_id=usuario.id).exists()
+        # Centraliza las reglas de inscripción, incluido el requisito de XP según el nivel.
+        puede_inscribirse, motivo_bloqueo = evaluar_elegibilidad_actividad(
+            act,
+            usuario,
+            inscritos_actuales=inscritos,
+            resumen_nivel=resumen_nivel,
+            ya_inscrito=ya_inscrito,
+        )
+        data["ya_inscrito"] = ya_inscrito
+        data["puede_inscribirse"] = puede_inscribirse
+        data["motivo_bloqueo"] = motivo_bloqueo
+
+        if es_encargado and not incluir_pin:
+            data["pin_asistencia"] = act.pin_asistencia
+
+    return data
 
 def serializar_macro_evento(ev):
     subeventos = [serializar_actividad(act) for act in ev.actividades.all()]
