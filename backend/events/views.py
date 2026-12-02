@@ -19,6 +19,7 @@ from .serializers import (
     RevisarSolicitudExpositorSerializer,
     TIPOS_ACTIVIDAD_VALIDOS_DB,
     ESTADOS_ACTIVIDAD_VALIDOS_DB,
+    DIFICULTADES_VALIDAS
 )
 from .niveles import (
     evaluar_elegibilidad_actividad,
@@ -392,6 +393,7 @@ class SuperAdminMacroEventosView(APIView):
 
     def get(self, request):
         filtro_estado = (request.query_params.get('estado') or '').strip().lower()
+        raw_dificultad = (request.query_params.get('dificultad') or '').strip().lower()
 
         eventos = MacroEvento.objects.exclude(
             titulo=CONTENEDOR_GENERAL_TITULO
@@ -416,6 +418,15 @@ class SuperAdminMacroEventosView(APIView):
         if filtro_estado:
             eventos = eventos.filter(estado=filtro_estado)
 
+        # Valido la dificultad solicitada antes de aplicarla al queryset de eventos.
+        if raw_dificultad and raw_dificultad != 'todos':
+            if raw_dificultad not in DIFICULTADES_VALIDAS:
+                return Response(
+                    {"error": f"Dificultad inválida: '{raw_dificultad}'. Valores permitidos: basico, intermedio, avanzado."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+            eventos = eventos.filter(dificultad=raw_dificultad)
+
         return Response(
             [serializar_macro_evento(ev, incluir_pin=True) for ev in eventos],
             status=status.HTTP_200_OK
@@ -431,6 +442,7 @@ class SuperAdminMacroEventosView(APIView):
                 titulo=safe_data['titulo'].strip(),
                 descripcion=safe_data.get('descripcion', '').strip(),
                 estado=safe_data.get('estado', 'borrador'),
+                dificultad=safe_data.get('dificultad', 'basico'),
                 fecha_inicio=safe_data.get('fecha_inicio'),
                 fecha_fin=safe_data.get('fecha_fin'),
                 creado_por=request.user,
@@ -462,6 +474,8 @@ class SuperAdminMacroEventosView(APIView):
                     descripcion=sub.get('descripcion', '').strip(),
                     tipo=tipo_sub,
                     estado=estado_sub,
+                    # Heredo la dificultad del macroevento para mantener consistentes sus subeventos.
+                    dificultad=nuevo_evento.dificultad,
                     cupo_maximo=cupo_final,
                     fecha_inicio=sub.get('fecha_inicio') or nuevo_evento.fecha_inicio,
                     fecha_fin=geo['fecha_fin'],
@@ -532,20 +546,37 @@ class SuperAdminMacroEventoDetailView(APIView):
         serializer.is_valid(raise_exception=True)
         safe_data = serializer.validated_data
 
+        # Comparo las fechas recibidas con las existentes para validar también las actualizaciones parciales.
+        nueva_inicio = safe_data.get('fecha_inicio', evento.fecha_inicio)
+        nueva_fin = safe_data.get('fecha_fin', evento.fecha_fin)
+        if nueva_inicio and nueva_fin and nueva_fin < nueva_inicio:
+            return Response(
+                {"error": "La fecha de finalización no puede ser anterior a la fecha de inicio."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
         # Aplico los cambios únicamente a los campos que fueron enviados en la petición.
         with transaction.atomic():
+            dificultad_cambio = False
             if 'titulo' in safe_data:
                 evento.titulo = safe_data['titulo'].strip()
             if 'descripcion' in safe_data:
                 evento.descripcion = safe_data['descripcion'].strip()
             if 'estado' in safe_data:
                 evento.estado = safe_data['estado']
+            if 'dificultad' in safe_data and safe_data['dificultad'] != evento.dificultad:
+                evento.dificultad = safe_data['dificultad']
+                dificultad_cambio = True
             if 'fecha_inicio' in safe_data:
                 evento.fecha_inicio = safe_data['fecha_inicio']
             if 'fecha_fin' in safe_data:
                 evento.fecha_fin = safe_data['fecha_fin']
 
             evento.save()
+
+            if dificultad_cambio:
+                # Propago la nueva dificultad a todos los subeventos del macroevento.
+                evento.actividades.update(dificultad=evento.dificultad)
 
             # Al finalizar el evento, sus subeventos pasan al valor ENUM 'finalizada'
             if evento.estado == 'finalizado':
