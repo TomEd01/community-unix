@@ -31,9 +31,16 @@ class _PortalDashboardState extends State<PortalDashboard> {
 
   Future<void> _load() async {
     try {
-      final data = Map<String, dynamic>.from(
-        await PortalApi.request('dashboard/'),
-      );
+      final lists = await Future.wait([
+        PortalApi.publicList('Curso'),
+        PortalApi.publicList('Exposición'),
+        PortalApi.publicList('Evento'),
+      ]);
+      final data = <String, dynamic>{
+        'cursos': lists[0],
+        'exposiciones': lists[1],
+        'eventos': lists[2],
+      };
       if (mounted) {
         setState(() {
           _data = data;
@@ -143,7 +150,6 @@ class _PortalDashboardState extends State<PortalDashboard> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              portalDataNotice(),
               Row(
                 children: [
                   Expanded(
@@ -172,35 +178,9 @@ class _PortalDashboardState extends State<PortalDashboard> {
                 LayoutBuilder(
                   builder: (ctx, c) {
                     final stats = [
-                      _stat(
-                        Icons.workspace_premium,
-                        'Nivel ${d['nivel']} · Explorador',
-                        'Sigue participando en cursos y actividades.',
-                      ),
-                      _stat(
-                        Icons.layers_outlined,
-                        '${d['xp']} XP totales',
-                        'Experiencia acumulada en la comunidad.',
-                      ),
-                      panel(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              '${d['xp_siguiente']} XP para el siguiente nivel',
-                              style: const TextStyle(
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                            const SizedBox(height: 12),
-                            LinearProgressIndicator(
-                              value: (d['progreso_nivel'] as num).toDouble(),
-                            ),
-                            const SizedBox(height: 8),
-                            muted('Cada nivel requiere 500 XP.'),
-                          ],
-                        ),
-                      ),
+                      _stat(Icons.menu_book_outlined, '${records(d['cursos']).length} cursos', 'Cursos disponibles en tu catálogo.'),
+                      _stat(Icons.event_outlined, '${records(d['eventos']).length} eventos', 'Eventos que puedes consultar.'),
+                      _stat(Icons.forum_outlined, '${records(d['exposiciones']).length} foros', 'Foros disponibles en tu catálogo.'),
                     ];
                     return c.maxWidth < 850
                         ? Column(
@@ -229,7 +209,7 @@ class _PortalDashboardState extends State<PortalDashboard> {
                     final sections = [
                       _courseSection(records(d['cursos'])),
                       _eventSection(
-                        'Exposiciones individuales',
+                        'Foros',
                         records(d['exposiciones']),
                         exposure: true,
                       ),
@@ -304,7 +284,7 @@ class _PortalDashboardState extends State<PortalDashboard> {
           alignment: Alignment.centerRight,
           child: TextButton(
             onPressed: () => _navigate(
-              const PortalScaffold(title: 'Cursos', child: PortalCourses()),
+              const PortalScaffold(title: 'Cursos', child: PortalCourses(), showDataNotice: false),
             ),
             child: const Text('Ver todos →'),
           ),
@@ -321,16 +301,15 @@ class _PortalDashboardState extends State<PortalDashboard> {
                   style: const TextStyle(fontWeight: FontWeight.bold),
                 ),
                 const SizedBox(height: 10),
-                LinearProgressIndicator(
-                  value: (c['progreso'] as num).toDouble() / 100,
-                ),
-                const SizedBox(height: 6),
-                muted('Progreso: ${c['progreso']}%'),
+                if (c['progreso'] is num) ...[
+                  LinearProgressIndicator(value: (c['progreso'] as num).toDouble() / 100),
+                  muted('Progreso: ${c['progreso']}%'),
+                ],
                 Align(
                   alignment: Alignment.centerRight,
                   child: FilledButton(
-                    onPressed: () => _navigate(CourseDetail(id: c['id'])),
-                    child: const Text('Continuar'),
+                    onPressed: () => _navigate(EventDetail(id: c['id'], type: 'Curso')),
+                    child: const Text('Ver curso'),
                   ),
                 ),
               ],
@@ -357,6 +336,7 @@ class _PortalDashboardState extends State<PortalDashboard> {
             onPressed: () => _navigate(
               PortalScaffold(
                 title: title,
+                showDataNotice: false,
                 child: PortalEvents(type: exposure ? 'Exposición' : null),
               ),
             ),
@@ -377,11 +357,11 @@ class _PortalDashboardState extends State<PortalDashboard> {
                 badge('${e['estado']}'),
                 muted(eventDate(e['fecha'])),
                 const SizedBox(height: 6),
-                muted('${e['inscritos']} de ${e['cupo']} lugares'),
+                muted('${e['inscritos']} inscritos'),
                 const SizedBox(height: 12),
                 FilledButton(
-                  onPressed: () => _navigate(EventDetail(id: e['id'])),
-                  child: Text(exposure ? 'Ver exposición' : 'Ver evento'),
+                  onPressed: () => _navigate(EventDetail(id: e['id'], type: e['tipo'])),
+                  child: Text(exposure ? 'Ver foro' : 'Ver evento'),
                 ),
               ],
             ),

@@ -21,6 +21,9 @@ MAPA_ESTADO_ACTIVIDAD_DB = {
     'cancelada': 'cancelada',
 }
 
+TIPOS_ACTIVIDAD_VALIDOS_DB = set(MAPA_TIPO_DB.values())
+ESTADOS_ACTIVIDAD_VALIDOS_DB = set(MAPA_ESTADO_ACTIVIDAD_DB.values())
+
 def normalizar_tipo_actividad(valor):
     if not isinstance(valor, str):
         return valor

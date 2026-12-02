@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import '../theme/unix_theme.dart';
 import 'api.dart';
 import 'ui.dart';
+import 'applications.dart';
 import 'courses.dart' show requiredText;
 import 'applications.dart';
 
@@ -34,6 +35,10 @@ class PortalEvents extends StatefulWidget {
 class _PortalEventsState extends State<PortalEvents> {
   List<Map<String, dynamic>> _events = [];
   String _query = '';
+  String _originalRole = '';
+  bool _assignedOnly = false;
+  String _catalogType = 'Evento';
+  String get _activeType => widget.type ?? _catalogType;
   String _state = 'Todos';
   String _sort = 'Fecha (más reciente)';
   bool _loading = true;
@@ -87,9 +92,17 @@ class _PortalEventsState extends State<PortalEvents> {
     });
 
     try {
-      final data = await PortalApi.publicList(widget.type ?? 'Evento');
+      final data = await PortalApi.publicList(_activeType, assignedOnly: _assignedOnly);
+      String role = _originalRole;
+      if (!widget.adminMode && role.isEmpty) {
+        try {
+          role = await PortalApi.originalRole();
+        } catch (_) {
+          // El catálogo sigue disponible si no carga el perfil.
+        }
+      }
       if (mounted) {
-        setState(() => _events = data);
+        setState(() { _events = data; _originalRole = role; });
       }
     } catch (e) {
       if (mounted) {
@@ -119,7 +132,7 @@ class _PortalEventsState extends State<PortalEvents> {
   }
 
   Future<void> _deleteFromList(Map<String, dynamic> event) async {
-    if (_loading || event['estado'] == 'Finalizado') return;
+    if (_loading || event['solo_lectura'] == true) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -148,7 +161,7 @@ class _PortalEventsState extends State<PortalEvents> {
       final status = '${event['estado']}';
       final title = '${event['titulo']}'.toLowerCase();
 
-      return (widget.type == null || event['tipo'] == widget.type) &&
+      return (event['tipo'] == _activeType) &&
           (_state == 'Todos' || status == _state) &&
           title.contains(_query);
     }).toList();
@@ -359,7 +372,7 @@ class _PortalEventsState extends State<PortalEvents> {
                   foregroundColor: _orange,
                   side: const BorderSide(color: _orange),
                 ),
-                onPressed: status == 'Finalizado' ? null : () => _editor(event),
+                onPressed: event['solo_lectura'] == true ? null : () => _editor(event),
                 icon: const Icon(Icons.edit_outlined, size: 18),
                 label: const Text('Editar'),
               ),
@@ -376,7 +389,7 @@ class _PortalEventsState extends State<PortalEvents> {
               ),
             if (widget.adminMode)
               OutlinedButton.icon(
-                onPressed: _loading || status == 'Finalizado' ? null : () => _deleteFromList(event),
+                onPressed: _loading || event['solo_lectura'] == true ? null : () => _deleteFromList(event),
                 style: OutlinedButton.styleFrom(foregroundColor: Colors.red,
                   side: const BorderSide(color: Colors.red)),
                 icon: const Icon(Icons.delete_outline),
@@ -488,7 +501,7 @@ class _PortalEventsState extends State<PortalEvents> {
 
     final items = _visibleEvents;
     final events = _events.where(
-      (event) => widget.type == null || event['tipo'] == widget.type,
+      (event) => event['tipo'] == _activeType,
     );
 
     final total = events.length;
@@ -502,14 +515,16 @@ class _PortalEventsState extends State<PortalEvents> {
     final filters = [
       'Todos',
       if (widget.adminMode || _events.any((e) => e['estado'] == 'Borrador')) 'Borrador',
-      if (!widget.adminMode || widget.type != 'Evento') 'Reclutando',
+      if (!widget.adminMode || _activeType != 'Evento') 'Reclutando',
       'Publicado',
       'Finalizado',
+      if (_events.any((e) => e['estado'] == 'Cancelado')) 'Cancelado',
     ];
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+
         Wrap(
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
@@ -517,9 +532,9 @@ class _PortalEventsState extends State<PortalEvents> {
           runSpacing: 12,
           children: [
             heading(
-              widget.type == 'Exposición'
+              _activeType == 'Exposición'
                   ? 'Foros'
-                  : widget.type == 'Taller'
+                  : _activeType == 'Taller'
                   ? 'Talleres y solicitudes'
                   : 'Eventos',
             ),
@@ -531,10 +546,56 @@ class _PortalEventsState extends State<PortalEvents> {
                 ),
                 onPressed: widget.onCreate ?? () => _editor(),
                 icon: const Icon(Icons.add),
-                label: Text('Crear ${widget.type == 'Exposición' ? 'foro' : (widget.type ?? 'Evento').toLowerCase()}'),
+                label: Text('Crear ${_activeType == 'Exposición' ? 'foro' : (widget.type ?? 'Evento').toLowerCase()}'),
               ),
           ],
         ),
+        if (!widget.adminMode && widget.type == null)
+          Wrap(
+            spacing: 10,
+            children: [
+              for (final type in ['Evento', 'Taller'])
+                ChoiceChip(
+                  label: Text(type == 'Evento' ? 'Eventos' : 'Talleres'),
+                  selected: _catalogType == type,
+                  onSelected: _loading ? null : (selected) {
+                    if (!selected || _catalogType == type) return;
+                    setState(() {
+                      _catalogType = type;
+                      _state = 'Todos';
+                      _assignedOnly = false;
+                    });
+                    _load();
+                  },
+                ),
+            ],
+          ),
+        if (!widget.adminMode && ['alumno', 'externo'].contains(_originalRole))
+          Align(
+            alignment: Alignment.centerRight,
+            child: OutlinedButton.icon(
+              onPressed: () async {
+                await Navigator.push(context, MaterialPageRoute(
+                  builder: (_) => const MyApplicationsPage(),
+                ));
+                if (mounted) await _load();
+              },
+              icon: const Icon(Icons.assignment_outlined),
+              label: const Text('Mis solicitudes'),
+            ),
+          ),
+        if (!widget.adminMode && _originalRole == 'instructor' && _activeType != 'Evento')
+          Align(
+            alignment: Alignment.centerLeft,
+            child: FilterChip(
+              label: const Text('Mis asignadas'),
+              selected: _assignedOnly,
+              onSelected: _loading ? null : (value) {
+                setState(() { _assignedOnly = value; _state = 'Todos'; });
+                _load();
+              },
+            ),
+          ),
         const SizedBox(height: 18),
         LayoutBuilder(
           builder: (context, constraints) {
@@ -555,7 +616,7 @@ class _PortalEventsState extends State<PortalEvents> {
                 SizedBox(
                   width: cardWidth,
                   child: _statCard(
-                    title: widget.type == 'Evento' ? 'Total de eventos' : widget.type == 'Exposición' ? 'Total de foros' : 'Total de talleres',
+                    title: _activeType == 'Evento' ? 'Total de eventos' : _activeType == 'Exposición' ? 'Total de foros' : 'Total de talleres',
                     value: total,
                     subtitle: 'Registrados en el sistema',
                     icon: Icons.school_outlined,
@@ -769,7 +830,12 @@ class _EventDetailState extends State<EventDetail> {
   // ENVIAR SOLICITUD
 
   Future<void> _apply() async {
-    if (widget.adminMode || _busy || _event?['puede_postularse'] != true) return;
+   if (widget.adminMode ||
+        _busy ||
+        _event?['puede_postularse'] != true ||
+        _event?['solo_lectura'] == true) {
+      return;
+    }   
 
     final data = await showDialog<Map<String, dynamic>>(
       context: context,
@@ -807,7 +873,7 @@ class _EventDetailState extends State<EventDetail> {
   // ELIMINAR ACTIVIDAD
 
   Future<void> _deleteActivity() async {
-    if (_busy || _event == null || !widget.adminMode) {
+    if (_busy || _event == null || !widget.adminMode || _event?['solo_lectura'] == true) {
       return;
     }
 
@@ -943,9 +1009,9 @@ class _EventDetailState extends State<EventDetail> {
                 if (e['fecha'] != null) Text('📅 ${eventDate(e['fecha'])}'),
                 if (e['fecha_fin'] != null) Text('Fin: ${eventDate(e['fecha_fin'])}'),
 
-                if (e['tipo'] != 'Evento' || !isAdmin) Text('Lugar: ${e['lugar']}'),
+                if (e['tipo'] != 'Evento') Text('Lugar: ${e['lugar']}'),
 
-                if (e['tipo'] != 'Evento' || !isAdmin) Text(
+                if (e['tipo'] != 'Evento') Text(
                   e['cupo_ilimitado'] == true
                       ? 'Cupo: ilimitado'
                       : 'Cupo: ${e['cupo']} personas',
@@ -965,7 +1031,7 @@ class _EventDetailState extends State<EventDetail> {
 
             // INSCRITOS
             Text(
-              isAdmin && e['tipo'] == 'Evento'
+              e['tipo'] == 'Evento'
                   ? '${e['inscritos']} inscritos'
                   : e['cupo_ilimitado'] == true
                   ? '${e['inscritos']} inscritos · Cupo ilimitado'
@@ -1022,6 +1088,22 @@ class _EventDetailState extends State<EventDetail> {
                       ? TextButton(onPressed: () => openPortalLink(context, '${block['contenido'] ?? ''}'), child: Text('${block['contenido'] ?? ''}'))
                       : Text('${block['contenido'] ?? ''}'),
                 ),
+            ],
+
+            if (e['solo_lectura'] == true)
+              muted('Actividad en modo consulta histórica.'),
+            if ((isAdmin || e['es_encargado'] == true) && e['pin_asistencia'] != null)
+              Text('PIN de asistencia: ${e['pin_asistencia']}'),
+            if (e['es_expositor_aprobado'] == true)
+              badge('Expositor aprobado'),
+            if (e['cupo_expositores_max'] is num) ...[
+              const SizedBox(height: 12),
+              SpeakerCapacity(
+                maximum: e['cupo_expositores_max'],
+                approved: e['expositores_aprobados'],
+                available: e['cupos_expositores_disponibles'],
+              ),
+              const SizedBox(height: 12),
             ],
 
             // SUBEVENTOS
@@ -1107,7 +1189,7 @@ class _EventDetailState extends State<EventDetail> {
 
                 if (isAdmin) ...[
                   OutlinedButton.icon(
-                    onPressed: _busy || e['estado'] == 'Finalizado' ? null : () async {
+                    onPressed: _busy || e['solo_lectura'] == true ? null : () async {
                       try {
                         final detail = await PortalApi.adminDetail(e['id'], e['tipo']);
                         if (!mounted) return;
@@ -1131,18 +1213,11 @@ class _EventDetailState extends State<EventDetail> {
                     icon: const Icon(Icons.edit_outlined),
                     label: const Text('Editar'),
                   ),
-
                   OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.red,
-
-                      side: const BorderSide(color: Colors.red),
-                    ),
-
-                    onPressed: _busy || e['estado'] == 'Finalizado' ? null : _deleteActivity,
-
+                    style: OutlinedButton.styleFrom(foregroundColor: Colors.red,
+                      side: const BorderSide(color: Colors.red)),
+                    onPressed: _busy || e['solo_lectura'] == true ? null : _deleteActivity,
                     icon: const Icon(Icons.delete_outline),
-
                     label: const Text('Eliminar'),
                   ),
                 ]
@@ -1160,6 +1235,23 @@ class _EventDetailState extends State<EventDetail> {
                       label: const Text('Quiero ser Expositor'),
                     ),
                 ],
+                if (e['puede_gestionar_solicitudes'] == true)
+                  OutlinedButton.icon(
+                    onPressed: _busy ? null : () async {
+                      await Navigator.push(context, MaterialPageRoute(
+                        builder: (_) => EventApplications(event: e),
+                      ));
+                      if (mounted) await _load();
+                    },
+                    icon: const Icon(Icons.people_outline),
+                    label: const Text('Revisar solicitudes'),
+                  ),
+                if (!isAdmin && e['puede_postularse'] == true && e['solo_lectura'] != true)
+                  OutlinedButton.icon(
+                    onPressed: _busy ? null : _apply,
+                    icon: const Icon(Icons.mic_none),
+                    label: const Text('Quiero ser Expositor'),
+                  ),
               ],
             ),
 
@@ -1530,19 +1622,22 @@ class _EventEditorState extends State<EventEditor> {
   Future<void> _subeventApplications(int index) async {
     final sub = _subevents[index];
     if (sub['id'] == null) {
-      notice(context, 'Guarda el subevento primero.');
+      notice(context, 'Guarda el evento para consultar solicitudes.');
       return;
     }
     try {
       final detail = await PortalApi.publicDetail(sub['id'], sub['tipo']);
       if (!mounted) return;
       if (detail['puede_gestionar_solicitudes'] != true) {
-        notice(context, 'No tienes permiso para revisar estas solicitudes.');
+        notice(context, 'No tienes permiso para gestionar solicitudes.');
         return;
       }
       await Navigator.push(context, MaterialPageRoute(
         builder: (_) => EventApplications(event: detail),
       ));
+      if (!mounted) return;
+      final refreshed = await PortalApi.publicDetail(sub['id'], sub['tipo']);
+      if (mounted) setState(() => _subevents[index] = refreshed);
     } catch (e) {
       if (mounted) notice(context, errorText(e));
     }
@@ -1726,7 +1821,7 @@ class _EventEditorState extends State<EventEditor> {
 
                 // EDITAR
                 OutlinedButton.icon(
-                  onPressed: _saving || (sub['id'] != null && sub['estado'] == 'Finalizado') ? null : () => _editSubevent(index),
+                  onPressed: _saving || (sub['id'] != null && (sub['solo_lectura'] == true || ['Finalizado', 'Cancelado'].contains(sub['estado']))) ? null : () => _editSubevent(index),
 
                   icon: const Icon(Icons.edit_outlined),
 
@@ -1734,7 +1829,7 @@ class _EventEditorState extends State<EventEditor> {
                 ),
 
                 // SOLICITUDES
-                if (tipo == 'taller' || tipo == 'foro')
+                if (sub['puede_gestionar_solicitudes'] == true || (sub['id'] != null && sub['permite_solicitudes'] == true))
                   OutlinedButton.icon(
                     onPressed: _saving
                         ? null
@@ -1753,7 +1848,7 @@ class _EventEditorState extends State<EventEditor> {
                     side: const BorderSide(color: Colors.red),
                   ),
 
-                  onPressed: _saving || (sub['id'] != null && sub['estado'] == 'Finalizado') ? null : () => _deleteSubevent(index),
+                  onPressed: _saving || (sub['id'] != null && (sub['solo_lectura'] == true || ['Finalizado', 'Cancelado'].contains(sub['estado']))) ? null : () => _deleteSubevent(index),
 
                   icon: const Icon(Icons.delete_outline),
 
@@ -1884,7 +1979,7 @@ class _EventEditorState extends State<EventEditor> {
   // GUARDAR ACTIVIDAD
 
   Future<void> _save() async {
-    if (_saving || (widget.event?['id'] != null && widget.event?['estado'] == 'Finalizado') || !_key.currentState!.validate()) {
+    if (_saving || (widget.event?['id'] != null && (widget.event?['solo_lectura'] == true || ['Finalizado', 'Cancelado'].contains(widget.event?['estado']))) || !_key.currentState!.validate()) {
       return;
     }
 
@@ -2563,7 +2658,7 @@ class _EventEditorState extends State<EventEditor> {
         key: _key,
 
         child: AbsorbPointer(
-          absorbing: _saving || (widget.event?['id'] != null && widget.event?['estado'] == 'Finalizado'),
+          absorbing: _saving || (widget.event?['id'] != null && (widget.event?['solo_lectura'] == true || ['Finalizado', 'Cancelado'].contains(widget.event?['estado']))),
 
           child: Column(
             children: [
@@ -2776,7 +2871,7 @@ class _EventEditorState extends State<EventEditor> {
                   ),
 
                 FilledButton(
-                  onPressed: _saving || (widget.event?['id'] != null && widget.event?['estado'] == 'Finalizado') ? null : _save,
+                  onPressed: _saving || (widget.event?['id'] != null && (widget.event?['solo_lectura'] == true || ['Finalizado', 'Cancelado'].contains(widget.event?['estado']))) ? null : _save,
 
                   child: Text(
                     _saving
@@ -2795,6 +2890,3 @@ class _EventEditorState extends State<EventEditor> {
     );
   }
 }
-
-
-

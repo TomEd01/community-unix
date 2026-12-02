@@ -1,84 +1,85 @@
-import '../../theme/unix_theme.dart';
 import 'package:flutter/material.dart';
+import '../../theme/unix_theme.dart';
+import '../../portal/courses.dart';
 
 class AlumnoCursosPage extends StatelessWidget {
   const AlumnoCursosPage({super.key});
 
-  static Color get _bg => UnixColors.adapt(Color(0xFF031426));
-  static Color get _card => UnixColors.adapt(Color(0xFF0A2947));
-  static Color get _cardSoft => UnixColors.adapt(Color(0xFF0D3153));
-  static Color get _border => UnixColors.border;
   static const Color _orange = Color(0xFFFF8A24);
-  static Color get _blue => UnixColors.adapt(Color(0xFF2796FF));
-  static Color get _muted => UnixColors.adapt(Color(0xFF91A9BE));
+  static const Color _green = Color(0xFF20B889);
+  static const Color _blue = Color(0xFF398BFF);
+  static const Color _purple = Color(0xFF9B70F5);
+
+  // Paleta adaptativa: modo oscuro y modo claro.
+  static bool get _dark => UnixColors.dark;
+
+  static Color get _background =>
+      _dark ? const Color(0xFF071321) : const Color(0xFFF3F6FA);
+
+  static Color get _surface =>
+      _dark ? const Color(0xFF101F30) : const Color(0xFFFFFFFF);
+
+  static Color get _text =>
+      _dark ? const Color(0xFFF4F7FB) : const Color(0xFF172B42);
+
+  static Color get _muted =>
+      _dark ? const Color(0xFF91A4B8) : const Color(0xFF64748B);
+
+  static Color get _border =>
+      _dark ? const Color(0xFF25415B) : const Color(0xFFDCE5EF);
+
+  static Color get _heroStart =>
+      _dark ? const Color(0xFF172E47) : const Color(0xFFE5EFFB);
+
+  static Color get _heroEnd =>
+      _dark ? const Color(0xFF0D1B2B) : const Color(0xFFF8FAFD);
 
   @override
   Widget build(BuildContext context) {
     UnixTheme.watch(context);
+
     return Container(
-      color: _bg,
+      color: _background,
       child: LayoutBuilder(
         builder: (context, constraints) {
-          UnixTheme.watch(context);
-          final bool mobile = constraints.maxWidth < 760;
+          final width = constraints.maxWidth;
+          final mobile = width < 600;
+          final tablet = width >= 600 && width < 1000;
 
           return SingleChildScrollView(
             padding: EdgeInsets.fromLTRB(
-              mobile ? 16 : 28,
-              mobile ? 18 : 28,
-              mobile ? 16 : 28,
-              50,
+              mobile ? 16 : 30,
+              mobile ? 20 : 30,
+              mobile ? 16 : 30,
+              48,
             ),
             child: Center(
               child: ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: 1250),
+                constraints: const BoxConstraints(maxWidth: 1320),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    _buildHeader(mobile),
+                    const SizedBox(height: 28),
                     _buildHero(mobile),
-                    SizedBox(height: 34),
-
-                    Text(
-                      'Rutas por nivel',
-                      style: TextStyle(
-                        color: UnixColors.text,
-                        fontSize: 25,
-                        fontWeight: FontWeight.w800,
-                      ),
+                    const SizedBox(height: 38),
+                    _buildSectionHeading(
+                      'Explora por nivel',
+                      'Encuentra la ruta que mejor se adapte a tus conocimientos.',
+                      icon: Icons.route_rounded,
                     ),
-
-                    SizedBox(height: 7),
-
-                    Text(
-                      'Elige una ruta y avanza a tu propio ritmo.',
-                      style: TextStyle(color: _muted, fontSize: 14),
-                    ),
-
-                    SizedBox(height: 20),
-
-                    _buildLevelSection(mobile),
-
-                    SizedBox(height: 40),
-
-                    Text(
+                    const SizedBox(height: 20),
+                    _buildLevels(mobile, tablet),
+                    const SizedBox(height: 42),
+                    _buildSectionHeading(
                       'Continúa aprendiendo',
-                      style: TextStyle(
-                        color: UnixColors.text,
-                        fontSize: 24,
-                        fontWeight: FontWeight.w800,
-                      ),
+                      'Descubre cursos y desarrolla nuevas habilidades.',
+                      icon: Icons.auto_stories_rounded,
                     ),
-
-                    SizedBox(height: 7),
-
-                    Text(
-                      'Cursos recomendados para ti',
-                      style: TextStyle(color: _muted, fontSize: 14),
-                    ),
-
-                    SizedBox(height: 20),
-
-                    _buildCoursesSection(mobile),
+                    const SizedBox(height: 20),
+                    _buildCourses(mobile, tablet),
+                    const SizedBox(height: 28),
+                    _buildBottomBanner(mobile),
                   ],
                 ),
               ),
@@ -89,281 +90,348 @@ class AlumnoCursosPage extends StatelessWidget {
     );
   }
 
-  // ============================================================
-  // HERO
-  // ============================================================
-
-  Widget _buildHero(bool mobile) {
-    final Widget text = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+  Widget _buildHeader(bool mobile) {
+    return Row(
       children: [
         Container(
-          padding: EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          width: 46,
+          height: 46,
           decoration: BoxDecoration(
             color: _orange.withValues(alpha: 0.13),
             borderRadius: BorderRadius.circular(14),
           ),
-          child: Text(
-            'TU RUTA DE APRENDIZAJE',
-            style: TextStyle(
-              color: _orange,
-              fontSize: 11,
-              letterSpacing: 1,
-              fontWeight: FontWeight.w800,
+          child: const Icon(Icons.school_rounded, color: _orange, size: 25),
+        ),
+        const SizedBox(width: 13),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'AULA UNIX',
+                style: TextStyle(
+                  color: _text,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: 1.2,
+                ),
+              ),
+              Text(
+                'Tu espacio de aprendizaje',
+                style: TextStyle(color: _muted, fontSize: 12),
+              ),
+            ],
+          ),
+        ),
+        if (!mobile)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
+            decoration: BoxDecoration(
+              color: _surface,
+              borderRadius: BorderRadius.circular(30),
+              border: Border.all(color: _border),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.terminal_rounded, color: _orange, size: 17),
+                const SizedBox(width: 7),
+                Text(
+                  'COMUNIDAD UNIX',
+                  style: TextStyle(
+                    color: _text,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.8,
+                  ),
+                ),
+              ],
             ),
           ),
-        ),
-
-        SizedBox(height: 18),
-
-        Text(
-          mobile
-              ? 'Tu siguiente paso\nempieza aquí'
-              : 'Tu siguiente paso empieza aquí',
-          style: TextStyle(
-            color: UnixColors.text,
-            fontSize: mobile ? 31 : 38,
-            height: 1.08,
-            fontWeight: FontWeight.w900,
-          ),
-        ),
-
-        ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: 650),
-          child: Text(
-            'Aprende Linux paso a paso. Elige el nivel que mejor '
-            'se adapte a ti y continúa desarrollando tus habilidades.',
-            style: TextStyle(color: _muted, fontSize: 14, height: 1.6),
-          ),
-        ),
-
-        SizedBox(height: 24),
-
-        FilledButton.icon(
-          onPressed: () {},
-          style: FilledButton.styleFrom(
-            backgroundColor: _orange,
-            foregroundColor: UnixColors.text,
-            padding: EdgeInsets.symmetric(horizontal: 20, vertical: 17),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-            ),
-          ),
-          icon: Icon(Icons.play_arrow_rounded, size: 21),
-          label: Text(
-            'Continuar aprendiendo',
-            style: TextStyle(fontWeight: FontWeight.w700),
-          ),
-        ),
       ],
     );
+  }
 
-    final Widget illustration = Container(
-      width: mobile ? double.infinity : 210,
-      height: mobile ? 150 : 190,
-      decoration: BoxDecoration(
-        color: _cardSoft,
-        borderRadius: BorderRadius.circular(25),
-        border: Border.all(color: _border),
-      ),
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          Icon(Icons.school_rounded, color: _orange, size: 82),
-          Positioned(
-            top: 27,
-            right: 30,
-            child: Icon(
-              Icons.auto_awesome,
-              color: UnixColors.adapt(Color(0xFFFFB067)),
-              size: 25,
-            ),
-          ),
-          Positioned(
-            bottom: 25,
-            left: 30,
-            child: Icon(Icons.code_rounded, color: _blue, size: 28),
-          ),
-        ],
-      ),
-    );
-
+  Widget _buildHero(bool mobile) {
     return Container(
       width: double.infinity,
       padding: EdgeInsets.all(mobile ? 23 : 36),
       decoration: BoxDecoration(
-        color: _card,
-        borderRadius: BorderRadius.circular(22),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [_heroStart, _heroEnd],
+        ),
+        borderRadius: BorderRadius.circular(25),
         border: Border.all(color: _border),
       ),
-      child: mobile
-          ? Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [text, SizedBox(height: 27), illustration],
-            )
-          : Row(
-              children: [
-                Expanded(child: text),
-                SizedBox(width: 35),
-                illustration,
-              ],
+      child: Stack(
+        children: [
+          Positioned(
+            right: mobile ? -5 : 15,
+            top: mobile ? 0 : 5,
+            child: Icon(
+              Icons.code_rounded,
+              size: mobile ? 100 : 180,
+              color: _blue.withValues(alpha: _dark ? 0.09 : 0.12),
             ),
+          ),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 7,
+                ),
+                decoration: BoxDecoration(
+                  color: _orange.withValues(alpha: 0.13),
+                  borderRadius: BorderRadius.circular(30),
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.auto_awesome_rounded, color: _orange, size: 14),
+                    SizedBox(width: 7),
+                    Text(
+                      'APRENDE · PRACTICA · DOMINA',
+                      style: TextStyle(
+                        color: _orange,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 1,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 22),
+              Text(
+                'Tu conocimiento,\ntu siguiente nivel.',
+                style: TextStyle(
+                  color: _text,
+                  fontSize: mobile ? 31 : 43,
+                  height: 1.08,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: -1,
+                ),
+              ),
+              const SizedBox(height: 14),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 520),
+                child: Text(
+                  'Explora el mundo Linux a tu ritmo. '
+                  'Aprende nuevas herramientas, fortalece tus habilidades '
+                  'y construye tu propio camino.',
+                  style: TextStyle(color: _muted, fontSize: 14, height: 1.65),
+                ),
+              ),
+              const SizedBox(height: 23),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.verified_rounded, color: _green, size: 18),
+                  const SizedBox(width: 8),
+                  Text(
+                    'Aprendizaje a tu propio ritmo',
+                    style: TextStyle(
+                      color: _text,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 
-  // ============================================================
-  // RUTAS POR NIVEL
-  // ============================================================
+  Widget _buildSectionHeading(
+    String title,
+    String subtitle, {
+    required IconData icon,
+  }) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          width: 42,
+          height: 42,
+          decoration: BoxDecoration(
+            color: _orange.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Icon(icon, color: _orange, size: 21),
+        ),
+        const SizedBox(width: 13),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: TextStyle(
+                  color: _text,
+                  fontSize: 22,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+              const SizedBox(height: 5),
+              Text(
+                subtitle,
+                style: TextStyle(color: _muted, fontSize: 13, height: 1.4),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
 
-  Widget _buildLevelSection(bool mobile) {
-    List<Widget> cards = [
-      _LevelCard(
-        icon: Icons.rocket_launch_rounded,
-        level: 'Principiante',
-        title: 'Comienza desde cero',
+  Widget _buildLevels(bool mobile, bool tablet) {
+    final levels = <_LevelData>[
+      _LevelData(
+        name: 'Principiante',
+        level: 'principiante',
+        headline: 'Comienza desde cero',
         description:
-            'Aprende los fundamentos de Linux, la terminal y los comandos esenciales.',
-        progress: 0.65,
-        courses: '8 cursos',
-        accent: UnixColors.adapt(Color(0xFF35D59A)),
+            'Conoce Linux, aprende a utilizar la terminal y domina los comandos esenciales.',
+        icon: Icons.rocket_launch_rounded,
+        color: _green,
+        tag: 'PRIMEROS PASOS',
       ),
-      _LevelCard(
-        icon: Icons.terminal_rounded,
-        level: 'Intermedio',
-        title: 'Lleva Linux más lejos',
+      _LevelData(
+        name: 'Intermedio',
+        level: 'intermedio',
+        headline: 'Amplía tus habilidades',
         description:
             'Profundiza en administración, redes, scripting y herramientas del sistema.',
-        progress: 0.30,
-        courses: '10 cursos',
-        accent: UnixColors.adapt(Color(0xFF2796FF)),
+        icon: Icons.terminal_rounded,
+        color: _blue,
+        tag: 'SIGUIENTE NIVEL',
       ),
-      _LevelCard(
-        icon: Icons.security_rounded,
-        level: 'Avanzado',
-        title: 'Domina el ecosistema',
+      _LevelData(
+        name: 'Avanzado',
+        level: 'avanzado',
+        headline: 'Domina el ecosistema',
         description:
-            'Explora servidores, seguridad, automatización y conceptos avanzados.',
-        progress: 0.10,
-        courses: '12 cursos',
-        accent: Color(0xFFA855F7),
+            'Explora servidores, seguridad, automatización y tecnologías avanzadas.',
+        icon: Icons.security_rounded,
+        color: _purple,
+        tag: 'NIVEL EXPERTO',
       ),
     ];
 
     if (mobile) {
       return Column(
-        children: [
-          cards[0],
-          SizedBox(height: 16),
-          cards[1],
-          SizedBox(height: 16),
-          cards[2],
-        ],
+        children: levels
+            .map(
+              (level) => Padding(
+                padding: const EdgeInsets.only(bottom: 15),
+                child: _LevelCard(data: level),
+              ),
+            )
+            .toList(),
       );
     }
 
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(child: cards[0]),
-        SizedBox(width: 18),
-        Expanded(child: cards[1]),
-        SizedBox(width: 18),
-        Expanded(child: cards[2]),
-      ],
+    return GridView.builder(
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      itemCount: levels.length,
+      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: tablet ? 2 : 3,
+        crossAxisSpacing: 16,
+        mainAxisSpacing: 16,
+        mainAxisExtent: 290,
+      ),
+      itemBuilder: (context, index) {
+        return _LevelCard(data: levels[index]);
+      },
     );
   }
 
-  // ============================================================
-  // CONTINUAR APRENDIENDO
-  // ============================================================
+  Widget _buildCourses(bool mobile, bool tablet) {
+    return const PortalCourses();
+  }
 
-  Widget _buildCoursesSection(bool mobile) {
-    List<Widget> cards = [
-      _CourseCard(
-        icon: Icons.terminal_rounded,
-        title: 'Fundamentos de Linux',
-        category: 'Principiante',
-        description:
-            'Conoce Linux, su estructura y los comandos que utilizarás todos los días.',
-        progress: 0.72,
-        modules: '9 de 12 módulos',
+  // Banner
+  Widget _buildBottomBanner(bool mobile) {
+    return Container(
+      padding: const EdgeInsets.all(22),
+      decoration: BoxDecoration(
+        color: _surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: _border),
       ),
-      _CourseCard(
-        icon: Icons.code_rounded,
-        title: 'Bash y Shell Scripting',
-        category: 'Intermedio',
-        description:
-            'Automatiza tareas y crea scripts para trabajar de manera más eficiente.',
-        progress: 0.38,
-        modules: '4 de 11 módulos',
-      ),
-      _CourseCard(
-        icon: Icons.lan_rounded,
-        title: 'Redes en Linux',
-        category: 'Intermedio',
-        description:
-            'Aprende configuración, diagnóstico y conceptos esenciales de redes.',
-        progress: 0.15,
-        modules: '2 de 10 módulos',
-      ),
-    ];
-
-    if (mobile) {
-      return Column(
+      child: Row(
         children: [
-          cards[0],
-          SizedBox(height: 14),
-          cards[1],
-          SizedBox(height: 14),
-          cards[2],
+          const Icon(Icons.lightbulb_outline_rounded, color: _orange, size: 28),
+          const SizedBox(width: 15),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'El aprendizaje no se detiene.',
+                  style: TextStyle(
+                    color: _text,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 14,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Cada nuevo conocimiento cuenta en tu camino.',
+                  style: TextStyle(color: _muted, fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+          if (!mobile) const Icon(Icons.arrow_forward_rounded, color: _orange),
         ],
-      );
-    }
-
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(child: cards[0]),
-        SizedBox(width: 18),
-        Expanded(child: cards[1]),
-        SizedBox(width: 18),
-        Expanded(child: cards[2]),
-      ],
+      ),
     );
   }
 }
+// Aquí comienza la clase _LevelData
 
-// ================================================================
-// TARJETA DE NIVEL
-// ================================================================
+class _LevelData {
+  final String name;
+  final String level;
+  final String headline;
+  final String description;
+  final String tag;
+  final IconData icon;
+  final Color color;
+
+  const _LevelData({
+    required this.name,
+    required this.level,
+    required this.headline,
+    required this.description,
+    required this.tag,
+    required this.icon,
+    required this.color,
+  });
+}
 
 class _LevelCard extends StatelessWidget {
-  final IconData icon;
-  final String level;
-  final String title;
-  final String description;
-  final double progress;
-  final String courses;
-  final Color accent;
+  final _LevelData data;
 
-  const _LevelCard({
-    required this.icon,
-    required this.level,
-    required this.title,
-    required this.description,
-    required this.progress,
-    required this.courses,
-    required this.accent,
-  });
+  const _LevelCard({required this.data});
 
   @override
   Widget build(BuildContext context) {
     UnixTheme.watch(context);
+
     return Container(
-      padding: EdgeInsets.all(22),
+      padding: const EdgeInsets.all(22),
       decoration: BoxDecoration(
-        color: AlumnoCursosPage._card,
-        borderRadius: BorderRadius.circular(18),
+        color: AlumnoCursosPage._surface,
+        borderRadius: BorderRadius.circular(20),
         border: Border.all(color: AlumnoCursosPage._border),
       ),
       child: Column(
@@ -372,106 +440,137 @@ class _LevelCard extends StatelessWidget {
           Row(
             children: [
               Container(
-                width: 46,
-                height: 46,
+                width: 49,
+                height: 49,
                 decoration: BoxDecoration(
-                  color: accent.withValues(alpha: 0.13),
-                  borderRadius: BorderRadius.circular(13),
+                  color: data.color.withValues(alpha: 0.13),
+                  borderRadius: BorderRadius.circular(15),
                 ),
-                child: Icon(icon, color: accent),
+                child: Icon(data.icon, color: data.color, size: 25),
               ),
-
-              Spacer(),
-
-              Container(
-                padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                decoration: BoxDecoration(
-                  color: accent.withValues(alpha: 0.10),
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: Text(
-                  level,
-                  style: TextStyle(
-                    color: accent,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w800,
+              const Spacer(),
+              Flexible(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: data.color.withValues(alpha: 0.10),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Text(
+                    data.tag,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: data.color,
+                      fontSize: 9,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 0.5,
+                    ),
                   ),
                 ),
               ),
             ],
           ),
-
-          SizedBox(height: 22),
-
+          const SizedBox(height: 22),
           Text(
-            title,
+            data.name,
             style: TextStyle(
-              color: UnixColors.text,
+              color: data.color,
+              fontSize: 12,
+              fontWeight: FontWeight.w900,
+              letterSpacing: 0.7,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            data.headline,
+            style: TextStyle(
+              color: AlumnoCursosPage._text,
               fontSize: 19,
-              fontWeight: FontWeight.w800,
+              fontWeight: FontWeight.w900,
             ),
           ),
-
-          SizedBox(height: 10),
-
-          Text(
-            description,
-            style: TextStyle(
-              color: AlumnoCursosPage._muted,
-              height: 1.5,
-              fontSize: 13,
-            ),
-          ),
-
-          SizedBox(height: 22),
-
-          Row(
-            children: [
-              Text(
-                courses,
-                style: TextStyle(color: AlumnoCursosPage._muted, fontSize: 12),
+          const SizedBox(height: 10),
+          Expanded(
+            child: Text(
+              data.description,
+              style: TextStyle(
+                color: AlumnoCursosPage._muted,
+                fontSize: 12.5,
+                height: 1.55,
               ),
-              Spacer(),
-              Text(
-                '${(progress * 100).round()}%',
-                style: TextStyle(
-                  color: accent,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ],
-          ),
-
-          SizedBox(height: 9),
-
-          ClipRRect(
-            borderRadius: BorderRadius.circular(10),
-            child: LinearProgressIndicator(
-              minHeight: 6,
-              value: progress,
-              backgroundColor: UnixColors.adapt(Color(0xFF123451)),
-              valueColor: AlwaysStoppedAnimation<Color>(accent),
             ),
           ),
-
-          SizedBox(height: 22),
-
+          const SizedBox(height: 17),
           SizedBox(
             width: double.infinity,
             child: OutlinedButton(
-              onPressed: () {},
+              onPressed: () {
+                if (data.level == 'principiante') {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const BeginnerRouteDemoPage(),
+                    ),
+                  );
+                  return;
+                }
+
+                // Intermedio y avanzado conservan su navegación original.
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => Scaffold(
+                      backgroundColor: AlumnoCursosPage._background,
+                      appBar: AppBar(title: Text('Nivel ${data.name}')),
+                      body: SafeArea(
+                        child: LayoutBuilder(
+                          builder: (context, constraints) {
+                            return SingleChildScrollView(
+                              padding: const EdgeInsets.all(20),
+                              child: Center(
+                                child: ConstrainedBox(
+                                  constraints: const BoxConstraints(
+                                    maxWidth: 1200,
+                                  ),
+                                  child: SizedBox(
+                                    width: double.infinity,
+                                    child: PortalCourses(
+                                      levelFilter: data.level,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
               style: OutlinedButton.styleFrom(
-                foregroundColor: UnixColors.text,
-                side: BorderSide(color: AlumnoCursosPage._border),
-                padding: EdgeInsets.symmetric(vertical: 15),
+                foregroundColor: data.color,
+                side: BorderSide(color: data.color.withValues(alpha: 0.45)),
+                padding: const EdgeInsets.symmetric(vertical: 14),
                 shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(11),
+                  borderRadius: BorderRadius.circular(12),
                 ),
               ),
-              child: Text(
-                'Ver ruta',
-                style: TextStyle(fontWeight: FontWeight.w700),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    data.level == 'principiante'
+                        ? 'Aprende desde cero'
+                        : 'Explorar nivel',
+                    style: TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                  SizedBox(width: 8),
+                  Icon(Icons.arrow_forward_rounded, size: 17),
+                ],
               ),
             ),
           ),
@@ -481,135 +580,545 @@ class _LevelCard extends StatelessWidget {
   }
 }
 
-// ================================================================
-// TARJETA DE CURSO
-// ================================================================
-
-class _CourseCard extends StatelessWidget {
-  final IconData icon;
+class _CourseData {
   final String title;
   final String category;
   final String description;
-  final double progress;
-  final String modules;
+  final IconData icon;
+  final Color color;
 
-  const _CourseCard({
-    required this.icon,
+  const _CourseData({
     required this.title,
     required this.category,
     required this.description,
-    required this.progress,
-    required this.modules,
+    required this.icon,
+    required this.color,
   });
+}
+
+class _CourseCard extends StatelessWidget {
+  final _CourseData data;
+
+  const _CourseCard({required this.data});
 
   @override
   Widget build(BuildContext context) {
     UnixTheme.watch(context);
+
     return Container(
-      padding: EdgeInsets.all(20),
+      padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: AlumnoCursosPage._card,
-        borderRadius: BorderRadius.circular(17),
+        color: AlumnoCursosPage._surface,
+        borderRadius: BorderRadius.circular(19),
         border: Border.all(color: AlumnoCursosPage._border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Container(
-            width: 46,
-            height: 46,
-            decoration: BoxDecoration(
-              color: AlumnoCursosPage._orange.withValues(alpha: 0.13),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Icon(icon, color: AlumnoCursosPage._orange),
-          ),
-
-          SizedBox(height: 18),
-
-          Text(
-            category.toUpperCase(),
-            style: TextStyle(
-              color: AlumnoCursosPage._orange,
-              fontSize: 10,
-              letterSpacing: 0.8,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-
-          SizedBox(height: 7),
-
-          Text(
-            title,
-            style: TextStyle(
-              color: UnixColors.text,
-              fontSize: 17,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-
-          SizedBox(height: 9),
-
-          Text(
-            description,
-            style: TextStyle(
-              color: AlumnoCursosPage._muted,
-              fontSize: 12.5,
-              height: 1.5,
-            ),
-          ),
-
-          SizedBox(height: 20),
-
           Row(
             children: [
-              Text(
-                modules,
-                style: TextStyle(color: AlumnoCursosPage._muted, fontSize: 11),
-              ),
-              Spacer(),
-              Text(
-                '${(progress * 100).round()}%',
-                style: TextStyle(
-                  color: AlumnoCursosPage._orange,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
+              Container(
+                width: 45,
+                height: 45,
+                decoration: BoxDecoration(
+                  color: data.color.withValues(alpha: 0.13),
+                  borderRadius: BorderRadius.circular(13),
                 ),
+                child: Icon(data.icon, color: data.color),
+              ),
+              const Spacer(),
+              Icon(
+                Icons.bookmark_border_rounded,
+                color: AlumnoCursosPage._muted,
+                size: 21,
               ),
             ],
           ),
-
-          SizedBox(height: 8),
-
-          ClipRRect(
-            borderRadius: BorderRadius.circular(10),
-            child: LinearProgressIndicator(
-              value: progress,
-              minHeight: 5,
-              backgroundColor: UnixColors.adapt(Color(0xFF123451)),
-              valueColor: AlwaysStoppedAnimation<Color>(
-                AlumnoCursosPage._orange,
+          const SizedBox(height: 17),
+          Text(
+            data.category,
+            style: TextStyle(
+              color: data.color,
+              fontSize: 10,
+              fontWeight: FontWeight.w900,
+              letterSpacing: 0.8,
+            ),
+          ),
+          const SizedBox(height: 7),
+          Text(
+            data.title,
+            style: TextStyle(
+              color: AlumnoCursosPage._text,
+              fontSize: 17,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Expanded(
+            child: Text(
+              data.description,
+              style: TextStyle(
+                color: AlumnoCursosPage._muted,
+                fontSize: 12,
+                height: 1.5,
               ),
             ),
           ),
-
-          SizedBox(height: 18),
-
-          TextButton.icon(
-            onPressed: () {},
-            style: TextButton.styleFrom(
-              foregroundColor: AlumnoCursosPage._orange,
-              padding: EdgeInsets.zero,
-            ),
-            iconAlignment: IconAlignment.end,
-            icon: Icon(Icons.arrow_forward_rounded, size: 17),
-            label: Text(
-              'Continuar curso',
-              style: TextStyle(fontWeight: FontWeight.w700),
+          const SizedBox(height: 13),
+          Divider(color: AlumnoCursosPage._border, height: 1),
+          const SizedBox(height: 12),
+          InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: () {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text(
+                    'El contenido del curso estará disponible próximamente.',
+                  ),
+                ),
+              );
+            },
+            child: Row(
+              children: [
+                Text(
+                  'Ver curso',
+                  style: TextStyle(
+                    color: data.color,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 12,
+                  ),
+                ),
+                const Spacer(),
+                Icon(Icons.arrow_forward_rounded, color: data.color, size: 18),
+              ],
             ),
           ),
         ],
       ),
     );
   }
+}
+
+class BeginnerRouteDemoPage extends StatelessWidget {
+  const BeginnerRouteDemoPage({super.key});
+
+  static const Color _blue = Color(0xFF398BFF);
+
+  static const List<_DemoTopic> _topics = [
+    _DemoTopic(
+      title: 'Introducción a Linux',
+      subtitle: 'Conoce el sistema y sus distribuciones.',
+      icon: Icons.computer_rounded,
+      duration: '20 min',
+      xp: 50,
+      lessons: [
+        '¿Qué es Linux?',
+        'Distribuciones más conocidas',
+        'Escritorio y entorno de trabajo',
+      ],
+    ),
+    _DemoTopic(
+      title: 'Primeros pasos en la terminal',
+      subtitle: 'Aprende a moverte por la consola.',
+      icon: Icons.terminal_rounded,
+      duration: '30 min',
+      xp: 70,
+      lessons: [
+        '¿Qué es la terminal?',
+        'Abrir y utilizar una consola',
+        'Estructura de comandos',
+      ],
+    ),
+    _DemoTopic(
+      title: 'Comandos esenciales',
+      subtitle: 'Domina los comandos que usarás todos los días.',
+      icon: Icons.code_rounded,
+      duration: '35 min',
+      xp: 100,
+      lessons: [
+        'pwd: conocer tu ubicación',
+        'ls: listar archivos',
+        'cd: cambiar de directorio',
+        'clear: limpiar la terminal',
+      ],
+    ),
+    _DemoTopic(
+      title: 'Gestión de archivos y carpetas',
+      subtitle: 'Organiza tu información desde la terminal.',
+      icon: Icons.folder_copy_outlined,
+      duration: '35 min',
+      xp: 100,
+      lessons: [
+        'Crear carpetas con mkdir',
+        'Crear archivos con touch',
+        'Copiar, mover y renombrar',
+        'Eliminar archivos y carpetas',
+      ],
+    ),
+    _DemoTopic(
+      title: 'Usuarios y permisos',
+      subtitle: 'Entiende quién puede acceder a tus archivos.',
+      icon: Icons.admin_panel_settings_outlined,
+      duration: '30 min',
+      xp: 100,
+      lessons: [
+        'Usuarios y grupos',
+        'Permisos de lectura, escritura y ejecución',
+        'Introducción a chmod',
+      ],
+    ),
+    _DemoTopic(
+      title: 'Práctica final',
+      subtitle: 'Pon a prueba lo que aprendiste.',
+      icon: Icons.emoji_events_outlined,
+      duration: '25 min',
+      xp: 150,
+      lessons: [
+        'Recorrido por directorios',
+        'Crear y organizar archivos',
+        'Reto: prepara tu espacio de trabajo',
+      ],
+    ),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    UnixTheme.watch(context);
+    final dark = UnixColors.dark;
+    final background = dark ? const Color(0xFF071321) : const Color(0xFFF3F6FA);
+    final surface = dark ? const Color(0xFF101F30) : Colors.white;
+    final text = dark ? const Color(0xFFF4F7FB) : const Color(0xFF172B42);
+    final muted = dark ? const Color(0xFF91A4B8) : const Color(0xFF64748B);
+    final border = dark ? const Color(0xFF25415B) : const Color(0xFFDCE5EF);
+
+    return Scaffold(
+      backgroundColor: background,
+      appBar: AppBar(
+        title: const Text('Comienza desde cero'),
+        backgroundColor: dark ? const Color(0xFF092037) : Colors.white,
+        foregroundColor: text,
+        elevation: 0,
+      ),
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final mobile = constraints.maxWidth < 650;
+          return SingleChildScrollView(
+            padding: EdgeInsets.all(mobile ? 16 : 28),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 1050),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _routeHero(text, muted, mobile),
+                    const SizedBox(height: 20),
+                    _progressCard(surface, border, text, muted),
+                    const SizedBox(height: 28),
+                    Text(
+                      'Tu ruta de aprendizaje',
+                      style: TextStyle(
+                        color: text,
+                        fontSize: 22,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Explora los temas y sus lecciones.',
+                      style: TextStyle(color: muted, fontSize: 13),
+                    ),
+                    const SizedBox(height: 15),
+                    for (var i = 0; i < _topics.length; i++)
+                      _topicCard(
+                        context,
+                        _topics[i],
+                        i,
+                        surface,
+                        border,
+                        text,
+                        muted,
+                      ),
+                    const SizedBox(height: 12),
+                    Text(
+                      'Contenido de demostración · No se guarda en el servidor',
+                      style: TextStyle(color: muted, fontSize: 11),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _routeHero(Color text, Color muted, bool mobile) {
+    return Container(
+      width: double.infinity,
+      padding: EdgeInsets.all(mobile ? 21 : 28),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [Color(0xFF164E9A), Color(0xFF2563EB), Color(0xFF0E7490)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.17),
+              borderRadius: BorderRadius.circular(30),
+            ),
+            child: const Text(
+              'RUTA PRINCIPIANTE',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 10,
+                fontWeight: FontWeight.w900,
+                letterSpacing: 0.7,
+              ),
+            ),
+          ),
+          const SizedBox(height: 15),
+          Text(
+            'Linux desde cero',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: mobile ? 25 : 31,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Construye una base sólida en Linux con seis temas '
+            'prácticos, explicados paso a paso.',
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: 0.9),
+              fontSize: 13,
+              height: 1.5,
+            ),
+          ),
+          const SizedBox(height: 18),
+          const Wrap(
+            spacing: 9,
+            runSpacing: 9,
+            children: [
+              _HeroPill(icon: Icons.menu_book_rounded, label: '6 temas'),
+              _HeroPill(icon: Icons.play_circle_outline, label: '20 lecciones'),
+              _HeroPill(icon: Icons.bolt_rounded, label: '570 XP'),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _progressCard(Color surface, Color border, Color text, Color muted) {
+    return Container(
+      padding: const EdgeInsets.all(19),
+      decoration: BoxDecoration(
+        color: surface,
+        borderRadius: BorderRadius.circular(17),
+        border: Border.all(color: border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.track_changes_rounded, color: _blue),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Text(
+                  'Tu progreso',
+                  style: TextStyle(color: text, fontWeight: FontWeight.w800),
+                ),
+              ),
+              Text(
+                '0%',
+                style: TextStyle(
+                  color: _blue,
+                  fontWeight: FontWeight.w900,
+                  fontSize: 17,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 13),
+          const ClipRRect(
+            borderRadius: BorderRadius.all(Radius.circular(20)),
+            child: LinearProgressIndicator(
+              value: 0,
+              minHeight: 9,
+              backgroundColor: Color(0xFF193752),
+              valueColor: AlwaysStoppedAnimation<Color>(_blue),
+            ),
+          ),
+          const SizedBox(height: 9),
+          Text(
+            '0 de 6 temas completados · Vista de demostración',
+            style: TextStyle(color: muted, fontSize: 11),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _topicCard(
+    BuildContext context,
+    _DemoTopic topic,
+    int index,
+    Color surface,
+    Color border,
+    Color text,
+    Color muted,
+  ) {
+    final color = [
+      const Color(0xFF20B889),
+      const Color(0xFF398BFF),
+      const Color(0xFF9B70F5),
+      const Color(0xFFFF8A24),
+      const Color(0xFF20B889),
+      const Color(0xFFFFB547),
+    ][index];
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 11),
+      decoration: BoxDecoration(
+        color: surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: border),
+      ),
+      child: Theme(
+        data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+        child: ExpansionTile(
+          tilePadding: const EdgeInsets.symmetric(horizontal: 15, vertical: 7),
+          childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          leading: Container(
+            width: 43,
+            height: 43,
+            decoration: BoxDecoration(
+              color: color.withValues(alpha: 0.13),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(topic.icon, color: color),
+          ),
+          title: Text(
+            '${(index + 1).toString().padLeft(2, '0')}. ${topic.title}',
+            style: TextStyle(
+              color: text,
+              fontSize: 14,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          subtitle: Padding(
+            padding: const EdgeInsets.only(top: 5),
+            child: Text(
+              '${topic.duration} · ${topic.xp} XP',
+              style: TextStyle(color: muted, fontSize: 11),
+            ),
+          ),
+          children: [
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                topic.subtitle,
+                style: TextStyle(color: muted, fontSize: 12, height: 1.5),
+              ),
+            ),
+            const SizedBox(height: 10),
+            for (
+              var lessonIndex = 0;
+              lessonIndex < topic.lessons.length;
+              lessonIndex++
+            )
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(
+                  Icons.play_circle_outline_rounded,
+                  color: color,
+                  size: 21,
+                ),
+                title: Text(
+                  topic.lessons[lessonIndex],
+                  style: TextStyle(color: text, fontSize: 12),
+                ),
+                trailing: Icon(
+                  Icons.lock_outline_rounded,
+                  color: muted,
+                  size: 16,
+                ),
+                onTap: () {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text(
+                        'Lección de ejemplo. El contenido se conectará más adelante.',
+                      ),
+                    ),
+                  );
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _HeroPill extends StatelessWidget {
+  final IconData icon;
+  final String label;
+
+  const _HeroPill({required this.icon, required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.16),
+        borderRadius: BorderRadius.circular(30),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.22)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, color: Colors.white, size: 15),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DemoTopic {
+  final String title;
+  final String subtitle;
+  final IconData icon;
+  final String duration;
+  final int xp;
+  final List<String> lessons;
+
+  const _DemoTopic({
+    required this.title,
+    required this.subtitle,
+    required this.icon,
+    required this.duration,
+    required this.xp,
+    required this.lessons,
+  });
 }
