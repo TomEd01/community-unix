@@ -1,23 +1,22 @@
 import '../backend_config.dart';
 import '../portal/dashboard.dart';
-import '../portal/courses.dart';
 import '../portal/events.dart';
 import '../theme/unix_role_brand.dart';
 import '../theme/unix_theme.dart';
 import 'dart:convert';
+import 'alumno/alumno_cursos_page.dart';
 import 'widgets/unix_role_selector.dart';
+import 'alumno/alumno_comunidad_page.dart';
+import 'alumno/alumno_perfil_page.dart';
+import 'alumno/alumno_vinculo_profesor.dart';
+import 'widgets/unix_notifications.dart';
 
 import 'package:flutter/material.dart';
 import 'package:blobatar/flutter.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
-
-import 'alumno/alumno_comunidad_page.dart';
-import 'alumno/alumno_perfil_page.dart';
-import 'alumno/alumno_vinculo_profesor.dart';
-import '../main.dart';
-import 'widgets/unix_notifications.dart';
+import '../main.dart' show AccessScreen, pantallaParaRol;
 
 class AlumnoPage extends StatefulWidget {
   const AlumnoPage({super.key});
@@ -46,15 +45,15 @@ class _AlumnoPageState extends State<AlumnoPage> {
   bool _loggingOut = false;
 
   final List<_NavItem> _items = [
-  _NavItem(icon: Icons.home_rounded, label: 'Inicio'),
-  _NavItem(icon: Icons.menu_book_rounded, label: 'Cursos'),
-  _NavItem(icon: Icons.event_rounded, label: 'Eventos'),
-  _NavItem(icon: Icons.groups_rounded, label: 'Comunidad'),
-  _NavItem(icon: Icons.person_rounded, label: 'Mi perfil'),
-  _NavItem(icon: Icons.co_present_outlined, label: 'Foros'),
-  _NavItem(icon: Icons.school_rounded, label: 'Mis clases'),
-  _NavItem(icon: Icons.construction_rounded, label: 'Talleres'),
-];
+    _NavItem(icon: Icons.home_rounded, label: 'Inicio'),
+    _NavItem(icon: Icons.menu_book_rounded, label: 'Cursos'),
+    _NavItem(icon: Icons.event_rounded, label: 'Eventos'),
+    _NavItem(icon: Icons.groups_rounded, label: 'Comunidad'),
+    _NavItem(icon: Icons.person_rounded, label: 'Mi perfil'),
+    _NavItem(icon: Icons.co_present_outlined, label: 'Foros'),
+    _NavItem(icon: Icons.school_rounded, label: 'Mis clases'),
+    _NavItem(icon: Icons.construction_rounded, label: 'Talleres'),
+  ];
 
   @override
   void initState() {
@@ -340,11 +339,11 @@ class _AlumnoPageState extends State<AlumnoPage> {
 
                   //final navIndex = [0, 6, 4][index];
                   //los comenbtarios de abajo son del menu original, que se cambio para que el menu lateral tenga solo 3 opciones, Inicio, Mis clases y Mi perfil
-                 
-                 //separatorBuilder: (_, _) => SizedBox(height: 5),
-                 //itemBuilder: (context, index) {
-                 //final navIndex = [0, 1, 5, 2, 3, 4][index];
-                 final navIndex = [0, 1, 7, 2, 5, 6, 3, 4][index];
+
+                  //separatorBuilder: (_, _) => SizedBox(height: 5),
+                  //itemBuilder: (context, index) {
+                  //final navIndex = [0, 1, 5, 2, 3, 4][index];
+                  final navIndex = [0, 1, 7, 2, 5, 6, 3, 4][index];
                   final item = _items[navIndex];
                   final selected = _selectedIndex == navIndex;
 
@@ -453,7 +452,9 @@ class _AlumnoPageState extends State<AlumnoPage> {
           SizedBox(width: 12),
           UnixThemeToggle(compact: MediaQuery.sizeOf(context).width < 1250),
           SizedBox(width: 8),
-          const UnixNotifications(showExamples: false), // Muestra notificaciones de ejemplo en la barra superior.
+          const UnixNotifications(
+            showExamples: false,
+          ), // Muestra notificaciones de ejemplo en la barra superior.
           //const UnixNotifications(), // Muestra notificaciones reales en la barra superior.
           SizedBox(width: 8),
           Container(width: 1, height: 28, color: _border),
@@ -511,19 +512,19 @@ class _AlumnoPageState extends State<AlumnoPage> {
             final pantalla = pantallaParaRol('superadmin');
 
             if (pantalla != null) {
-              await Navigator.of(context).push(
-                MaterialPageRoute(
-                  settings: const RouteSettings(
-                    name: 'vista_superadmin_desde_rol',
-                  ),
-                  builder: (_) => pantalla,
-                ),
-              );
+  await Navigator.of(context).push(
+    MaterialPageRoute(
+      settings: const RouteSettings(
+        name: 'vista_superadmin_desde_rol',
+      ),
+      builder: (_) => pantalla,
+    ),
+  );
 
-              if (mounted) {
-                await _loadProfile();
-              }
-            }
+  if (mounted) {
+    await _loadProfile();
+  }
+}
 
             break;
           case 'logout':
@@ -614,7 +615,7 @@ class _AlumnoPageState extends State<AlumnoPage> {
   }
 
   Widget _buildBottomNavigation() {
-    const visibleIndexes = [0, 1, 7, 2, 5, 6, 3, 4];
+    const visibleIndexes = [0, 6, 4];
 
     return Container(
       decoration: BoxDecoration(
@@ -651,24 +652,15 @@ class _AlumnoPageState extends State<AlumnoPage> {
   Widget _buildCurrentPage() {
     switch (_selectedIndex) {
       case 0:
-        return PortalDashboard(
-          nombre: _nombre,
-          alumno: true,
-        );
+        return PortalDashboard(nombre: _nombre, alumno: true);
 
       case 1:
-        return const SingleChildScrollView(
-          padding: EdgeInsets.all(24),
-          child: PortalCourses(adminMode: false),
-        );
+        return const AlumnoCursosPage();
 
       case 2:
         return const SingleChildScrollView(
           padding: EdgeInsets.all(24),
-          child: PortalEvents(
-            adminMode: false,
-            type: 'Evento',
-          ),
+          child: PortalEvents(adminMode: false, type: 'Evento'),
         );
 
       case 3:
@@ -680,10 +672,7 @@ class _AlumnoPageState extends State<AlumnoPage> {
       case 5:
         return const SingleChildScrollView(
           padding: EdgeInsets.all(24),
-          child: PortalEvents(
-            adminMode: false,
-            type: 'Exposición',
-          ),
+          child: PortalEvents(adminMode: false, type: 'Exposición'),
         );
 
       case 6:
@@ -695,17 +684,11 @@ class _AlumnoPageState extends State<AlumnoPage> {
       case 7:
         return const SingleChildScrollView(
           padding: EdgeInsets.all(24),
-          child: PortalEvents(
-            adminMode: false,
-            type: 'Taller',
-          ),
+          child: PortalEvents(adminMode: false, type: 'Taller'),
         );
 
       default:
-        return PortalDashboard(
-          nombre: _nombre,
-          alumno: true,
-        );
+        return PortalDashboard(nombre: _nombre, alumno: true);
     }
   }
 }

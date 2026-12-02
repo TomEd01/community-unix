@@ -1,17 +1,111 @@
-from django.db import transaction
+from django.db import transaction, IntegrityError
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
-from django.db.models import Q, Count
+from django.db.models import Q, Count, Prefetch
 from rest_framework.response import Response
 
 from accounts.permissions import EsSuperAdmin
 from accounts.models import Instructor, Alumno
 from .catalogos import LUGARES_ITC
-from .models import MacroEvento, Actividad
-from .serializers import SuperAdminMacroEventoSerializer, SuperAdminActividadSerializer, normalizar_tipo_actividad
+from .models import MacroEvento, Actividad, SolicitudExpositor
+from .serializers import (
+    SuperAdminMacroEventoSerializer,
+    SuperAdminActividadSerializer,
+    normalizar_tipo_actividad,
+    normalizar_estado_actividad,
+    CrearSolicitudExpositorSerializer,
+    RevisarSolicitudExpositorSerializer
+)
 
 CONTENEDOR_GENERAL_TITULO = "Actividades Generales UNIX"
+LIMITE_EXPOSITORES = 10
+
+# Obtengo el número de control del usuario según el perfil asociado (alumno, externo o instructor).
+def obtener_numero_control_usuario(usuario):
+    if hasattr(usuario, 'alumno'):
+        return usuario.alumno.numero_control
+    if hasattr(usuario, 'externo'):
+        return usuario.externo.numero_control
+    if hasattr(usuario, 'instructor'):
+        return usuario.instructor.numero_control
+    # Retorno None cuando el usuario no tiene alguno de estos perfiles.
+    return None
+
+# Adapto los estados de las actividades al formato esperado por el frontend
+def estado_actividad_para_frontend(estado_db):
+    mapa = {
+        'publicada': 'publicado',
+        'finalizada': 'finalizado',
+        'cancelada': 'cancelado',
+    }
+    return mapa.get(estado_db, estado_db)
+
+# Convierte una solicitud de expositor en un diccionario serializable.
+def serializar_solicitud(sol):
+    # Incluyo incluyendo los datos de la actividad, el solicitante y la información del proceso de revisión.
+    return {
+        "solicitud_id": str(sol.id),
+        "actividad_id": str(sol.actividad_id),
+        "actividad_titulo": sol.actividad.titulo,
+        "actividad_tipo": tipo_para_frontend(sol.actividad.tipo),
+        "actividad_estado": estado_actividad_para_frontend(sol.actividad.estado),
+        "solicitante": {
+            "usuario_id": sol.usuario.id,
+            "nombre_completo": sol.usuario.nombre_completo,
+            "email": sol.usuario.email,
+            "rol": sol.usuario.rol,
+            "numero_control": obtener_numero_control_usuario(sol.usuario) or "Sin ID",
+        },
+        "tema_propuesto": sol.tema_propuesto,
+        "objetivo_platica": sol.objetivo_platica,
+        "experiencia": sol.experiencia or "",
+        "estado": sol.estado,
+        "revisado_por": sol.revisado_por.nombre_completo if sol.revisado_por else None,
+        "revisado_at": sol.revisado_at,
+        "created_at": sol.created_at,
+    }
+
+# Función para filtrar actividades según los permisos y la relación del usuario con ellas.
+def queryset_actividades_visibles(user):
+    """
+    - Superusuarios: pueden consultar todas las actividades.
+    - Usuarios generales: pueden consultar actividades públicas o finalizadas.
+    - Instructores y expositores aprobados: pueden consultar sus actividades en borrador.
+    """
+    qs = Actividad.objects.select_related(
+        'macro_evento', 'instructor__usuario'
+    ).prefetch_related(
+        obtener_prefetch_expositores()
+    ).annotate(
+        inscritos_actuales=Count('asistencias', distinct=True),
+        solicitudes_pendientes=Count(
+            'solicitudes_expositor',
+            filter=Q(solicitudes_expositor__estado='pendiente'),
+            distinct=True
+        )
+    )
+
+    if user.is_superuser:
+        return qs
+
+    es_borrador_propio = Q(estado='borrador') & (
+        Q(instructor__usuario=user) |
+        Q(solicitudes_expositor__usuario=user, solicitudes_expositor__estado='aprobada')
+    )
+    es_publica_o_historica = Q(estado__in=['reclutando', 'publicada', 'en_curso', 'finalizada'])
+
+    return qs.filter(es_publica_o_historica | es_borrador_propio).distinct()
+# Precarga solo los expositores aprobados y sus datos de usuario para evitar consultas adicionales al serializar.
+def obtener_prefetch_expositores():
+    return Prefetch(
+        'solicitudes_expositor',
+        queryset=SolicitudExpositor.objects.filter(estado='aprobada').select_related(
+            'usuario__alumno', 'usuario__externo'
+        ).order_by('revisado_at'),
+        to_attr='expositores_aprobados_list'
+    )
 
 def tipo_para_frontend(tipo_db):
     return "foro" if tipo_db == "exposicion" else tipo_db
@@ -63,7 +157,6 @@ def obtener_contenedor_por_defecto(usuario_admin):
         }
     )
     return contenedor
-
 
 def serializar_actividad(act):
     """Formato único usado por las tarjetas, la vista Editar y la previsualización Ver."""
@@ -139,6 +232,19 @@ def serializar_macro_evento(ev):
         "subeventos": subeventos,
     }
 
+# Verifica si el usuario corresponde al instructor encargado de la actividad.
+def es_instructor_encargado(user, actividad):
+    """
+    Retorna True cuando el usuario está asignado como instructor y coincide
+    con el usuario relacionado a dicho perfil; de lo contrario, retorna False.
+    """
+    return bool(actividad.instructor and actividad.instructor.usuario_id == user.id)
+
+# Determina si el usuario tiene permisos para gestionar una actividad.
+def puede_gestionar_actividad(user, actividad):
+    # Autoriza el acceso al Super Admin y al instructor encargado de la actividad.
+    return bool(user.is_superuser or es_instructor_encargado(user, actividad))
+
 # Catálogo de sedes y buscador de encargados (solo profesores)
 class SuperAdminCatalogosEventoView(APIView):
     permission_classes = [IsAuthenticated, EsSuperAdmin]
@@ -171,6 +277,7 @@ class SuperAdminCatalogosEventoView(APIView):
         return Response({
             "lugares_itc": list(LUGARES_ITC.values()),
             "instructores": instructores_data,
+            "alumnos_expositores": [],
         }, status=status.HTTP_200_OK)
 
 # CRUD de Eventos (y subeventos)
@@ -183,11 +290,19 @@ class SuperAdminMacroEventosView(APIView):
         eventos = MacroEvento.objects.exclude(
             titulo=CONTENEDOR_GENERAL_TITULO
         ).select_related('creado_por').prefetch_related(
-            'actividades__macro_evento',
-            'actividades__instructor__usuario',
-            'actividades__expositor__usuario',
-            'actividades__asistencias',
-            'actividades__solicitudes_expositor',
+            Prefetch(
+                'actividades',
+                queryset=Actividad.objects.select_related('macro_evento', 'instructor__usuario')
+                .prefetch_related(obtener_prefetch_expositores())
+                .annotate(
+                    inscritos_actuales=Count('asistencias', distinct=True),
+                    solicitudes_pendientes=Count(
+                        'solicitudes_expositor',
+                        filter=Q(solicitudes_expositor__estado='pendiente'),
+                        distinct=True
+                    )
+                )
+            )
         ).annotate(
             total_inscritos=Count('inscritos', distinct=True)
         ).order_by('-created_at')
@@ -195,7 +310,10 @@ class SuperAdminMacroEventosView(APIView):
         if filtro_estado:
             eventos = eventos.filter(estado=filtro_estado)
 
-        return Response([serializar_macro_evento(ev) for ev in eventos], status=status.HTTP_200_OK)
+        return Response(
+            [serializar_macro_evento(ev, incluir_pin=True) for ev in eventos],
+            status=status.HTTP_200_OK
+        )
 
     def post(self, request):
         serializer = SuperAdminMacroEventoSerializer(data=request.data)
@@ -212,7 +330,6 @@ class SuperAdminMacroEventosView(APIView):
                 creado_por=request.user,
             )
 
-            # Si el Super Admin agregó subeventos en el modal "Añadir subevento", los creamos de una vez
             subeventos_creados = []
             for sub in safe_data.get('subeventos', []):
                 instructor_obj = None
@@ -225,9 +342,9 @@ class SuperAdminMacroEventosView(APIView):
                             status=status.HTTP_404_NOT_FOUND
                         )
 
-                tipo_sub = sub.get('tipo', 'taller')
-                estado_sub = sub.get('estado') or nuevo_evento.estado
-                if tipo_sub == 'curso' and estado_sub == 'reclutando':
+                tipo_sub = sub.get('tipo', 'Taller')
+                estado_sub = sub.get('estado') or normalizar_estado_actividad(nuevo_evento.estado)
+                if tipo_sub == 'Curso' and estado_sub == 'reclutando':
                     estado_sub = 'borrador'
 
                 geo = aplicar_reglas_lugar_y_fechas(tipo_sub, sub)
@@ -268,19 +385,28 @@ class SuperAdminMacroEventoDetailView(APIView):
     # Obtengo los datos y hago doble verificación antes de editarlo
     def get(self, request, macro_evento_id):
         try:
+            # Cargo el macroevento con las relaciones necesarias para serializar sus subeventos y calculo el total de inscritos.
             evento = MacroEvento.objects.prefetch_related(
-                'actividades__macro_evento',
-                'actividades__instructor__usuario',
-                'actividades__expositor__usuario',
-                'actividades__asistencias',
-                'actividades__solicitudes_expositor',
+                Prefetch(
+                    'actividades',
+                    queryset=Actividad.objects.select_related('macro_evento', 'instructor__usuario')
+                    .prefetch_related(obtener_prefetch_expositores())
+                    .annotate(
+                        inscritos_actuales=Count('asistencias', distinct=True),
+                        solicitudes_pendientes=Count(
+                            'solicitudes_expositor',
+                            filter=Q(solicitudes_expositor__estado='pendiente'),
+                            distinct=True
+                        )
+                    )
+                )
             ).annotate(
                 total_inscritos=Count('inscritos', distinct=True)
             ).get(id=macro_evento_id)
         except MacroEvento.DoesNotExist:
             return Response({"error": "El Evento no existe."}, status=status.HTTP_404_NOT_FOUND)
 
-        return Response(serializar_macro_evento(evento), status=status.HTTP_200_OK)
+        return Response(serializar_macro_evento(evento, incluir_pin=True), status=status.HTTP_200_OK)
 
     # Actualizo parcialmente los detalles de un Macro Evento existente.
     def patch(self, request, macro_evento_id):
@@ -289,8 +415,7 @@ class SuperAdminMacroEventoDetailView(APIView):
         except MacroEvento.DoesNotExist:
             return Response({"error": "El Evento no existe."}, status=status.HTTP_404_NOT_FOUND)
 
-        # Mando el aviso de que ya finalizo y para que unicamente se guarde en historial
-        if evento.estado == 'finalizado':
+        if evento.estado in ['finalizado', 'archivado']:
             return Response(
                 {"error": "Este evento ya fue finalizado y se encuentra en modo consulta histórica."},
                 status=status.HTTP_400_BAD_REQUEST
@@ -316,9 +441,9 @@ class SuperAdminMacroEventoDetailView(APIView):
 
             evento.save()
 
-            # Al finalizar el evento, se cierran automáticamente todos sus subeventos
+            # Al finalizar el evento, sus subeventos pasan al valor ENUM 'finalizada'
             if evento.estado == 'finalizado':
-                evento.actividades.exclude(estado='finalizado').update(estado='finalizado')
+                evento.actividades.exclude(estado='finalizada').update(estado='finalizada')
 
         return Response({
             "mensaje": "Evento actualizado correctamente.",
@@ -333,7 +458,7 @@ class SuperAdminMacroEventoDetailView(APIView):
         except MacroEvento.DoesNotExist:
             return Response({"error": "El Evento no existe."}, status=status.HTTP_404_NOT_FOUND)
 
-        if evento.estado == 'finalizado':
+        if evento.estado in ['finalizado', 'archivado']:
             return Response(
                 {"error": "No se puede eliminar un evento finalizado porque conserva su historial de asistencias."},
                 status=status.HTTP_400_BAD_REQUEST
@@ -349,12 +474,15 @@ class SuperAdminActividadesView(APIView):
 
     def get(self, request):
         filtro_tipo = normalizar_tipo_actividad(request.query_params.get('tipo') or '')
-        filtro_estado = (request.query_params.get('estado') or '').strip().lower()
+        filtro_estado = normalizar_estado_actividad(request.query_params.get('estado') or '')
         macro_evento_id = (request.query_params.get('macro_evento_id') or '').strip()
         solo_individuales = (request.query_params.get('solo_individuales') or '').strip().lower() == 'true'
 
+        # Precarga los expositores aprobados y calcula inscritos y solicitudes pendientes para cada actividad.
         actividades_qs = Actividad.objects.select_related(
-            'macro_evento', 'instructor__usuario', 'expositor__usuario'
+            'macro_evento', 'instructor__usuario'
+        ).prefetch_related(
+            obtener_prefetch_expositores()
         ).annotate(
             inscritos_actuales=Count('asistencias', distinct=True),
             solicitudes_pendientes=Count(
@@ -373,8 +501,12 @@ class SuperAdminActividadesView(APIView):
         elif solo_individuales:
             actividades_qs = actividades_qs.filter(macro_evento__titulo=CONTENEDOR_GENERAL_TITULO)
 
-        return Response([serializar_actividad(act) for act in actividades_qs], status=status.HTTP_200_OK)
-
+    # Evita agregar actividades a macroeventos que ya están finalizados o archivados.
+        return Response(
+            # Esta vista administrativa incluye el PIN de asistencia en la respuesta.
+            [serializar_actividad(act, incluir_pin=True) for act in actividades_qs],
+            status=status.HTTP_200_OK
+        )
     def post(self, request):
         serializer = SuperAdminActividadSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -387,7 +519,7 @@ class SuperAdminActividadesView(APIView):
                 macro_evento = MacroEvento.objects.get(id=macro_id)
             except MacroEvento.DoesNotExist:
                 return Response({"error": "El Evento padre indicado no existe."}, status=status.HTTP_404_NOT_FOUND)
-            if macro_evento.estado == 'finalizado':
+            if macro_evento.estado in ['finalizado', 'archivado']:
                 return Response(
                     {"error": "No se pueden agregar subeventos a un evento que ya está finalizado."},
                     status=status.HTTP_400_BAD_REQUEST
@@ -430,7 +562,7 @@ class SuperAdminActividadesView(APIView):
 
         return Response({
             "mensaje": f"Actividad '{nueva_act.titulo}' creada correctamente.",
-            "actividad": serializar_actividad(nueva_act),
+            "actividad": serializar_actividad(nueva_act, incluir_pin=True),
         }, status=status.HTTP_201_CREATED)
 
 class SuperAdminActividadDetailView(APIView):
@@ -439,7 +571,9 @@ class SuperAdminActividadDetailView(APIView):
     def get(self, request, actividad_id):
         try:
             actividad = Actividad.objects.select_related(
-                'macro_evento', 'instructor__usuario', 'expositor__usuario'
+                'macro_evento', 'instructor__usuario'
+            ).prefetch_related(
+                obtener_prefetch_expositores()
             ).annotate(
                 inscritos_actuales=Count('asistencias', distinct=True),
                 solicitudes_pendientes=Count(
@@ -451,19 +585,21 @@ class SuperAdminActividadDetailView(APIView):
         except Actividad.DoesNotExist:
             return Response({"error": "La actividad especificada no existe."}, status=status.HTTP_404_NOT_FOUND)
 
-        return Response(serializar_actividad(actividad), status=status.HTTP_200_OK)
+        return Response(serializar_actividad(actividad, incluir_pin=True), status=status.HTTP_200_OK)
 
     def patch(self, request, actividad_id):
         try:
             actividad = Actividad.objects.select_related(
-                'macro_evento', 'instructor__usuario', 'expositor__usuario'
+                'macro_evento', 'instructor__usuario'
+            ).prefetch_related(
+                obtener_prefetch_expositores()
             ).annotate(
                 inscritos_actuales=Count('asistencias', distinct=True)
             ).get(id=actividad_id)
         except Actividad.DoesNotExist:
             return Response({"error": "La actividad especificada no existe."}, status=status.HTTP_404_NOT_FOUND)
 
-        if actividad.estado == 'finalizado':
+        if actividad.estado in ['finalizada', 'cancelada']:
             return Response(
                 {"error": "Esta actividad ya fue finalizada y se encuentra en modo consulta histórica."},
                 status=status.HTTP_400_BAD_REQUEST
@@ -476,7 +612,7 @@ class SuperAdminActividadDetailView(APIView):
         # Validar regla combinada si la actividad es o será un Curso
         tipo_final = safe_data.get('tipo', actividad.tipo)
         estado_final = safe_data.get('estado', actividad.estado)
-        if tipo_final == 'curso' and estado_final == 'reclutando':
+        if tipo_final == 'Curso' and estado_final == 'reclutando':
             return Response(
                 {"error": "Los cursos no pueden tener estado 'reclutando'."},
                 status=status.HTTP_400_BAD_REQUEST
@@ -511,7 +647,7 @@ class SuperAdminActividadDetailView(APIView):
             actividad.contenido_bloques = safe_data['contenido_bloques']
 
         # Reglas de lugar y fecha_fin (forzar "En línea" y sin fecha_fin si es Curso)
-        if tipo_final == 'curso':
+        if tipo_final == 'Curso':
             actividad.lugar = "En línea"
             actividad.latitud_actividad = None
             actividad.longitud_actividad = None
@@ -539,7 +675,7 @@ class SuperAdminActividadDetailView(APIView):
         actividad.save()
         return Response({
             "mensaje": "Actividad actualizada correctamente.",
-            "actividad": serializar_actividad(actividad),
+            "actividad": serializar_actividad(actividad, incluir_pin=True),
         }, status=status.HTTP_200_OK)
 
     def delete(self, request, actividad_id):
@@ -548,7 +684,7 @@ class SuperAdminActividadDetailView(APIView):
         except Actividad.DoesNotExist:
             return Response({"error": "La actividad no existe."}, status=status.HTTP_404_NOT_FOUND)
 
-        if actividad.estado == 'finalizado':
+        if actividad.estado in ['finalizada', 'cancelada']:
             return Response(
                 {"error": "No se puede eliminar una actividad finalizada porque conserva su historial."},
                 status=status.HTTP_400_BAD_REQUEST
@@ -557,3 +693,453 @@ class SuperAdminActividadDetailView(APIView):
         titulo = actividad.titulo
         actividad.delete()
         return Response({"mensaje": f"La actividad '{titulo}' fue eliminada."}, status=status.HTTP_200_OK)
+
+# Catálogo público y visibilidad por rol / estado
+class CatalogoMacroEventosView(APIView):
+    permission_classes = [IsAuthenticated]
+    """
+    Vista API para consultar el catálogo de macroeventos, aplicando reglas
+    de visibilidad según el rol del usuario y el estado de cada evento.
+    """
+    # Obtengo los macroeventos disponibles para el usuario autenticado.
+    def get(self, request):
+        """
+        Permite filtrar los resultados por estado y realizar búsquedas por título
+        o descripción. Devuelve los eventos con sus actividades visibles y el
+        número de usuarios inscritos.
+        """
+        user = request.user
+        filtro_estado = (request.query_params.get('estado') or '').strip().lower()
+        busqueda = (request.query_params.get('q') or '').strip()
+
+        subeventos_visibles = queryset_actividades_visibles(user)
+
+        eventos = MacroEvento.objects.exclude(
+            titulo=CONTENEDOR_GENERAL_TITULO
+        ).prefetch_related(
+            Prefetch('actividades', queryset=subeventos_visibles, to_attr='subeventos_visibles')
+        ).annotate(
+            total_inscritos=Count('inscritos', distinct=True)
+        ).order_by('-created_at')
+
+        if not user.is_superuser:
+            eventos = eventos.filter(
+                Q(estado__in=['publicado', 'finalizado']) |
+                Q(estado='borrador', actividades__instructor__usuario=user) |
+                Q(
+                    estado='borrador',
+                    actividades__solicitudes_expositor__usuario=user,
+                    actividades__solicitudes_expositor__estado='aprobada'
+                )
+            ).distinct()
+
+        if filtro_estado:
+            eventos = eventos.filter(estado=filtro_estado)
+        if busqueda:
+            eventos = eventos.filter(Q(titulo__icontains=busqueda) | Q(descripcion__icontains=busqueda))
+
+        return Response([
+            serializar_macro_evento(ev, subeventos_filtrados=ev.subeventos_visibles, usuario=user)
+            for ev in eventos
+        ], status=status.HTTP_200_OK)
+
+class DetalleMacroEventoPublicoView(APIView):
+    """
+    Vista API para consultar el detalle de un macroevento, aplicando
+    restricciones de acceso según el rol del usuario y la visibilidad
+    de sus actividades asociadas.
+    """
+    permission_classes = [IsAuthenticated]
+
+    # Obtengo el detalle de un macroevento mediante su identificador.
+    def get(self, request, macro_evento_id):
+        """
+        Filtra las actividades según los permisos del usuario, verifica la
+        existencia del evento y restringe el acceso a eventos en borrador
+        cuando el usuario no tiene actividades visibles asociadas.
+        """
+        user = request.user
+        subeventos_visibles = queryset_actividades_visibles(user)
+
+        try:
+            evento = MacroEvento.objects.prefetch_related(
+                Prefetch('actividades', queryset=subeventos_visibles, to_attr='subeventos_visibles')
+            ).annotate(
+                total_inscritos=Count('inscritos', distinct=True)
+            ).get(id=macro_evento_id)
+        except MacroEvento.DoesNotExist:
+            return Response({"error": "El evento no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+        if not user.is_superuser and evento.estado == 'borrador' and not evento.subeventos_visibles:
+            return Response(
+                {"error": "No tienes permiso para ver este evento en borrador."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        return Response(
+            serializar_macro_evento(evento, subeventos_filtrados=evento.subeventos_visibles, usuario=user),
+            status=status.HTTP_200_OK
+        )
+
+class CatalogoActividadesView(APIView):
+    """
+    Vista API para consultar el catálogo de actividades disponibles,
+    respetando las reglas de visibilidad y los permisos del usuario autenticado.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        """
+        Obtiene las actividades visibles para el usuario y permite aplicar
+        filtros por tipo, estado, macroevento, asignación y texto de búsqueda.
+
+        Devuelve las actividades encontradas junto con su información serializada.
+        """
+        user = request.user
+        filtro_tipo = normalizar_tipo_actividad(request.query_params.get('tipo') or '')
+        filtro_estado = normalizar_estado_actividad(request.query_params.get('estado') or '')
+        macro_evento_id = (request.query_params.get('macro_evento_id') or '').strip()
+        solo_individuales = (request.query_params.get('solo_individuales') or '').strip().lower() == 'true'
+        solo_mis_asignadas = (request.query_params.get('mis_asignadas') or '').strip().lower() == 'true'
+        busqueda = (request.query_params.get('q') or '').strip()
+
+        qs = queryset_actividades_visibles(user).order_by('-created_at')
+
+        if filtro_tipo:
+            qs = qs.filter(tipo=filtro_tipo)
+        if filtro_estado:
+            qs = qs.filter(estado=filtro_estado)
+        if macro_evento_id:
+            qs = qs.filter(macro_evento_id=macro_evento_id)
+        elif solo_individuales:
+            qs = qs.filter(macro_evento__titulo=CONTENEDOR_GENERAL_TITULO)
+        if solo_mis_asignadas:
+            qs = qs.filter(
+                Q(instructor__usuario=user) |
+                Q(solicitudes_expositor__usuario=user, solicitudes_expositor__estado='aprobada')
+            ).distinct()
+        if busqueda:
+            qs = qs.filter(Q(titulo__icontains=busqueda) | Q(descripcion__icontains=busqueda))
+
+        return Response(
+            [serializar_actividad(act, usuario=user) for act in qs],
+            status=status.HTTP_200_OK
+        )
+    
+class DetalleActividadPublicaView(APIView):
+    """
+    Vista API para consultar el detalle de una actividad y la solicitud
+    de expositor asociada al usuario autenticado, respetando las reglas
+    de visibilidad y acceso.
+    """
+    permission_classes = [IsAuthenticated]
+
+    """
+    Obtengo y valido que el usuario tenga acceso a la actividad, recupera su información
+    serializada y consulta la solicitud de expositor del usuario autenticado,
+    si existe.
+    """
+    def get(self, request, actividad_id):
+        user = request.user
+        try:
+            actividad = queryset_actividades_visibles(user).get(id=actividad_id)
+        except Actividad.DoesNotExist:
+            return Response(
+                {"error": "La actividad no existe o no tienes permiso para verla."},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        data = serializar_actividad(actividad, usuario=user)
+        mi_sol = SolicitudExpositor.objects.filter(
+            actividad=actividad, usuario=user
+        ).select_related('actividad', 'usuario', 'revisado_por').first()
+        data["mi_solicitud"] = serializar_solicitud(mi_sol) if mi_sol else None
+
+        return Response(data, status=status.HTTP_200_OK)
+
+# Postulación de expositores (alumnos y externos)
+class PostularExpositorView(APIView):
+    """
+    Vista API encargada de gestionar las postulaciones de usuarios como
+    expositores en actividades, aplicando las restricciones de acceso
+    y disponibilidad establecidas por el sistema.
+    """
+    permission_classes = [IsAuthenticated]
+    """
+    Registro una solicitud para participar como expositor en una actividad.
+
+    Se valida el rol del usuario, la existencia y el tipo de actividad,
+    su estado de reclutamiento y la disponibilidad de cupos. Finalmente,
+    crea la solicitud con estado pendiente y devuelve sus datos serializados.
+    """
+    def post(self, request, actividad_id):
+        rol_usuario = (request.user.rol or '').capitalize()
+        if rol_usuario not in ['Alumno', 'Externo']:
+            return Response(
+                {"error": "Solo Alumnos y Externos pueden postularse como expositores."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        try:
+            actividad = Actividad.objects.get(id=actividad_id)
+        except Actividad.DoesNotExist:
+            return Response({"error": "La actividad no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+        if actividad.tipo not in ['Taller', 'Exposicion']:
+            return Response(
+                {"error": "Solo los Talleres y Foros aceptan solicitudes de expositor."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if actividad.estado != 'reclutando':
+            return Response(
+                {"error": "Esta actividad no está recibiendo solicitudes de expositor en este momento."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        aprobadas = SolicitudExpositor.objects.filter(
+            actividad=actividad, estado='aprobada'
+        ).count()
+        if aprobadas >= LIMITE_EXPOSITORES:
+            return Response(
+                {"error": f"Esta actividad ya alcanzó el cupo máximo de {LIMITE_EXPOSITORES} expositores."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        serializer = CrearSolicitudExpositorSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        safe_data = serializer.validated_data
+
+        try:
+            nueva_solicitud = SolicitudExpositor.objects.create(
+                actividad=actividad,
+                usuario=request.user,
+                tema_propuesto=safe_data['tema_propuesto'],
+                objetivo_platica=safe_data['objetivo_platica'],
+                experiencia=safe_data['experiencia'],
+                estado='pendiente',
+                revisado_por=None,
+                revisado_at=None,
+            )
+        except IntegrityError:
+            return Response(
+                {"error": "Ya enviaste una solicitud de expositor para esta actividad."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        nueva_solicitud = SolicitudExpositor.objects.select_related(
+            'actividad', 'usuario__alumno', 'usuario__externo', 'revisado_por'
+        ).get(id=nueva_solicitud.id)
+
+        return Response({
+            "mensaje": "Tu solicitud de expositor fue enviada correctamente.",
+            "solicitud": serializar_solicitud(nueva_solicitud),
+        }, status=status.HTTP_201_CREATED)
+
+class MisSolicitudesExpositorView(APIView):
+    """
+    Vista API para consultar las solicitudes de expositor realizadas
+    por el usuario autenticado, permitiéndole dar seguimiento a su estado.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        """
+        Obtiene las solicitudes de expositor pertenecientes al usuario autenticado.
+
+        Permite filtrar los resultados por estado (pendiente, aprobada o rechazada)
+        y devuelve la información de cada solicitud en formato serializado,
+        ordenada desde la más reciente.
+        """
+        filtro_estado = (request.query_params.get('estado') or '').strip().lower()
+        qs = SolicitudExpositor.objects.filter(
+            usuario=request.user
+        ).select_related(
+            'actividad', 'usuario__alumno', 'usuario__externo', 'revisado_por'
+        ).order_by('-created_at')
+
+        if filtro_estado in ['pendiente', 'aprobada', 'rechazada']:
+            qs = qs.filter(estado=filtro_estado)
+
+        return Response([serializar_solicitud(sol) for sol in qs], status=status.HTTP_200_OK)
+
+# Panel de revisión y aprobación (tope de 10 cupos)
+class GestionSolicitudesActividadView(APIView):
+    """
+    Vista API para gestionar las solicitudes de expositores de una actividad.
+
+    Permite al Super Admin y al instructor encargado consultar las solicitudes,
+    revisar sus estados y visualizar la disponibilidad de cupos.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, actividad_id):
+        """
+        Obtiene las solicitudes de expositores asociadas a una actividad.
+
+        Valida los permisos del usuario, calcula los conteos por estado y los cupos
+        disponibles, y permite filtrar las solicitudes por estado o realizar
+        búsquedas por nombre, correo electrónico o tema propuesto.
+        """
+        try:
+            actividad = Actividad.objects.select_related('instructor__usuario').get(id=actividad_id)
+        except Actividad.DoesNotExist:
+            return Response({"error": "La actividad no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+        if not puede_gestionar_actividad(request.user, actividad):
+            return Response(
+                {"error": "Solo el Super Admin o el Instructor encargado pueden revisar estas solicitudes."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        base_qs = SolicitudExpositor.objects.filter(actividad=actividad).select_related(
+            'actividad', 'usuario__alumno', 'usuario__externo', 'revisado_por'
+        )
+
+        # Contadores para las pestañas Pendiente / Aprobada / Rechazada y barra de cupos
+        conteos = base_qs.values('estado').annotate(total=Count('id'))
+        mapa_conteos = {'pendiente': 0, 'aprobada': 0, 'rechazada': 0}
+        for fila in conteos:
+            mapa_conteos[fila['estado']] = fila['total']
+
+        filtro_estado = (request.query_params.get('estado') or '').strip().lower()
+        busqueda = (request.query_params.get('q') or '').strip()
+
+        filtradas = base_qs
+        if filtro_estado in ['pendiente', 'aprobada', 'rechazada']:
+            filtradas = filtradas.filter(estado=filtro_estado)
+        if busqueda:
+            filtradas = filtradas.filter(
+                Q(usuario__nombre_completo__icontains=busqueda) |
+                Q(usuario__email__icontains=busqueda) |
+                Q(tema_propuesto__icontains=busqueda)
+            )
+
+        filtradas = filtradas.order_by('-created_at')
+        aprobadas = mapa_conteos['aprobada']
+
+        return Response({
+            "actividad_id": str(actividad.id),
+            "actividad_titulo": actividad.titulo,
+            "actividad_tipo": tipo_para_frontend(actividad.tipo),
+            "actividad_estado": estado_actividad_para_frontend(actividad.estado),
+            "cupo_expositores_max": LIMITE_EXPOSITORES,
+            "expositores_aprobados": aprobadas,
+            "cupos_disponibles": max(LIMITE_EXPOSITORES - aprobadas, 0),
+            "contadores": mapa_conteos,
+            "solicitudes": [serializar_solicitud(sol) for sol in filtradas],
+        }, status=status.HTTP_200_OK)
+
+class RevisarSolicitudExpositorView(APIView):
+    """
+    Vista API para aprobar o rechazar solicitudes de expositores.
+
+    Gestiona la revisión de solicitudes mediante transacciones atómicas,
+    controlando el límite máximo de expositores y el rechazo automático
+    de las solicitudes pendientes cuando se completa el cupo.
+    """
+    permission_classes = [IsAuthenticated]
+
+    # Procesa la aprobación o el rechazo de una solicitud de expositor.
+    def patch(self, request, solicitud_id):
+        """
+        Valida la acción solicitada, los permisos del usuario y el estado de
+        la actividad y de la solicitud. Utiliza bloqueos transaccionales para
+        evitar aprobaciones concurrentes que superen el límite de cupos.
+
+        Al completar el cupo máximo, rechaza automáticamente las solicitudes
+        pendientes restantes y actualiza el estado de la actividad.
+        """
+        serializer = RevisarSolicitudExpositorSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        accion = serializer.validated_data['accion']
+
+        with transaction.atomic():
+            try:
+                solicitud = SolicitudExpositor.objects.select_for_update().select_related(
+                    'actividad__instructor__usuario',
+                    'usuario__alumno',
+                    'usuario__externo',
+                ).get(id=solicitud_id)
+            except SolicitudExpositor.DoesNotExist:
+                return Response({"error": "La solicitud especificada no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+           # Bloquea la actividad para evitar aprobaciones concurrentes que superen el límite de expositores. # Bloqueo la fila de la actividad para evitar condiciones de carrera al aprobar el cupo #10
+            actividad = Actividad.objects.select_for_update().select_related(
+                'instructor__usuario'
+            ).get(id=solicitud.actividad_id)
+
+            if not puede_gestionar_actividad(request.user, actividad):
+                return Response(
+                    {"error": "No tienes permiso para revisar solicitudes de esta actividad."},
+                    status=status.HTTP_403_FORBIDDEN
+                )
+
+            if actividad.estado in ['finalizada', 'cancelada']:
+                return Response(
+                    {"error": "No se pueden revisar solicitudes de una actividad finalizada."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            if solicitud.estado != 'pendiente':
+                return Response(
+                    {"error": f"Esta solicitud ya fue {solicitud.estado} previamente."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            ahora = timezone.now()
+            auto_rechazadas = 0
+
+            if accion == 'rechazar':
+                solicitud.estado = 'rechazada'
+                solicitud.revisado_por = request.user
+                solicitud.revisado_at = ahora
+                solicitud.save(update_fields=['estado', 'revisado_por', 'revisado_at'])
+                aprobadas_actuales = SolicitudExpositor.objects.filter(
+                    actividad=actividad, estado='aprobada'
+                ).count()
+                mensaje = f"Solicitud de {solicitud.usuario.nombre_completo} rechazada."
+            else:
+                aprobadas_previas = SolicitudExpositor.objects.filter(
+                    actividad=actividad, estado='aprobada'
+                ).count()
+
+                if aprobadas_previas >= LIMITE_EXPOSITORES:
+                    return Response(
+                        {"error": f"Ya se alcanzó el límite máximo de {LIMITE_EXPOSITORES} expositores aprobados."},
+                        status=status.HTTP_400_BAD_REQUEST
+                    )
+
+                solicitud.estado = 'aprobada'
+                solicitud.revisado_por = request.user
+                solicitud.revisado_at = ahora
+                solicitud.save(update_fields=['estado', 'revisado_por', 'revisado_at'])
+
+                aprobadas_actuales = aprobadas_previas + 1
+                mensaje = f"Solicitud aprobada. {solicitud.usuario.nombre_completo} ya es expositor de la actividad."
+
+                # Al completar el cupo máximo, rechaza las solicitudes pendientes y finaliza el proceso de reclutamiento.
+                if aprobadas_actuales >= LIMITE_EXPOSITORES:
+                    auto_rechazadas = SolicitudExpositor.objects.filter(
+                        actividad=actividad,
+                        estado='pendiente'
+                    ).update(
+                        estado='rechazada',
+                        revisado_por=request.user,
+                        revisado_at=ahora,
+                    )
+                    if actividad.estado == 'reclutando':
+                        actividad.estado = 'borrador'
+                        actividad.save(update_fields=['estado'])
+                    mensaje += f" Cupo completo ({LIMITE_EXPOSITORES}/{LIMITE_EXPOSITORES}): se rechazaron automáticamente {auto_rechazadas} solicitudes restantes y la actividad pasó a borrador."
+
+        solicitud.refresh_from_db()
+        return Response({
+            "mensaje": mensaje,
+            "actividad_estado": estado_actividad_para_frontend(actividad.estado),
+            "cupo_expositores_max": LIMITE_EXPOSITORES,
+            "expositores_aprobados": aprobadas_actuales,
+            "cupos_disponibles": max(LIMITE_EXPOSITORES - aprobadas_actuales, 0),
+            "auto_rechazadas": auto_rechazadas,
+            "solicitud": serializar_solicitud(solicitud),
+        }, status=status.HTTP_200_OK)
