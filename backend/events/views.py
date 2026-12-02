@@ -16,7 +16,9 @@ from .serializers import (
     normalizar_tipo_actividad,
     normalizar_estado_actividad,
     CrearSolicitudExpositorSerializer,
-    RevisarSolicitudExpositorSerializer
+    RevisarSolicitudExpositorSerializer,
+    TIPOS_ACTIVIDAD_VALIDOS_DB,
+    ESTADOS_ACTIVIDAD_VALIDOS_DB,
 )
 
 CONTENEDOR_GENERAL_TITULO = "Actividades Generales UNIX"
@@ -473,8 +475,6 @@ class SuperAdminActividadesView(APIView):
     permission_classes = [IsAuthenticated, EsSuperAdmin]
 
     def get(self, request):
-        filtro_tipo = normalizar_tipo_actividad(request.query_params.get('tipo') or '')
-        filtro_estado = normalizar_estado_actividad(request.query_params.get('estado') or '')
         macro_evento_id = (request.query_params.get('macro_evento_id') or '').strip()
         solo_individuales = (request.query_params.get('solo_individuales') or '').strip().lower() == 'true'
 
@@ -492,9 +492,24 @@ class SuperAdminActividadesView(APIView):
             )
         ).order_by('-created_at')
 
-        if filtro_tipo:
+        raw_tipo = (request.query_params.get('tipo') or '').strip().lower()
+        if raw_tipo and raw_tipo != 'todos':
+            filtro_tipo = normalizar_tipo_actividad(raw_tipo)
+            if filtro_tipo not in TIPOS_ACTIVIDAD_VALIDOS_DB:
+                return Response(
+                    {"error": f"Tipo de actividad inválido: '{raw_tipo}'. Valores permitidos: curso, taller, foro."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
             actividades_qs = actividades_qs.filter(tipo=filtro_tipo)
-        if filtro_estado:
+
+        raw_estado = (request.query_params.get('estado') or '').strip().lower()
+        if raw_estado and raw_estado != 'todos':
+            filtro_estado = normalizar_estado_actividad(raw_estado)
+            if filtro_estado not in ESTADOS_ACTIVIDAD_VALIDOS_DB:
+                return Response(
+                    {"error": f"Estado de actividad inválido: '{raw_estado}'."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
             actividades_qs = actividades_qs.filter(estado=filtro_estado)
         if macro_evento_id:
             actividades_qs = actividades_qs.filter(macro_evento_id=macro_evento_id)
@@ -796,8 +811,6 @@ class CatalogoActividadesView(APIView):
         Devuelve las actividades encontradas junto con su información serializada.
         """
         user = request.user
-        filtro_tipo = normalizar_tipo_actividad(request.query_params.get('tipo') or '')
-        filtro_estado = normalizar_estado_actividad(request.query_params.get('estado') or '')
         macro_evento_id = (request.query_params.get('macro_evento_id') or '').strip()
         solo_individuales = (request.query_params.get('solo_individuales') or '').strip().lower() == 'true'
         solo_mis_asignadas = (request.query_params.get('mis_asignadas') or '').strip().lower() == 'true'
@@ -805,9 +818,24 @@ class CatalogoActividadesView(APIView):
 
         qs = queryset_actividades_visibles(user).order_by('-created_at')
 
-        if filtro_tipo:
+        raw_tipo = (request.query_params.get('tipo') or '').strip().lower()
+        if raw_tipo and raw_tipo != 'todos':
+            filtro_tipo = normalizar_tipo_actividad(raw_tipo)
+            if filtro_tipo not in TIPOS_ACTIVIDAD_VALIDOS_DB:
+                return Response(
+                    {"error": f"Tipo de actividad inválido: '{raw_tipo}'. Valores permitidos: curso, taller, foro."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
             qs = qs.filter(tipo=filtro_tipo)
-        if filtro_estado:
+
+        raw_estado = (request.query_params.get('estado') or '').strip().lower()
+        if raw_estado and raw_estado != 'todos':
+            filtro_estado = normalizar_estado_actividad(raw_estado)
+            if filtro_estado not in ESTADOS_ACTIVIDAD_VALIDOS_DB:
+                return Response(
+                    {"error": f"Estado de actividad inválido: '{raw_estado}'."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
             qs = qs.filter(estado=filtro_estado)
         if macro_evento_id:
             qs = qs.filter(macro_evento_id=macro_evento_id)
