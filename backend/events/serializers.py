@@ -23,6 +23,17 @@ MAPA_ESTADO_ACTIVIDAD_DB = {
 
 TIPOS_ACTIVIDAD_VALIDOS_DB = set(MAPA_TIPO_DB.values())
 ESTADOS_ACTIVIDAD_VALIDOS_DB = set(MAPA_ESTADO_ACTIVIDAD_DB.values())
+# Valores permitidos; los serializadores normalizan la entrada a minúsculas antes de validarla.
+DIFICULTADES_VALIDAS = ('basico', 'intermedio', 'avanzado')
+
+# Comprueba el orden de las fechas cuando ambas están presentes en los datos recibidos.
+def validar_rango_fechas(attrs):
+    inicio = attrs.get('fecha_inicio')
+    fin = attrs.get('fecha_fin')
+    if inicio and fin and fin < inicio:
+        raise serializers.ValidationError({
+            "fecha_fin": "La fecha de finalización no puede ser anterior a la fecha de inicio."
+        })
 
 def normalizar_tipo_actividad(valor):
     if not isinstance(valor, str):
@@ -69,6 +80,7 @@ class SubeventoSerializer(serializers.Serializer):
             raise serializers.ValidationError({
                 "estado": "Los cursos no pueden tener estado 'reclutando'."
             })
+        validar_rango_fechas(attrs)
         return attrs
 
 class SuperAdminMacroEventoSerializer(serializers.Serializer):
@@ -79,6 +91,11 @@ class SuperAdminMacroEventoSerializer(serializers.Serializer):
         choices=['borrador', 'publicado', 'finalizado', 'archivado'],
         default='borrador'
     )
+    dificultad = serializers.ChoiceField(
+        choices=DIFICULTADES_VALIDAS,
+        required=False,
+        default='basico'
+    )
     fecha_inicio = serializers.DateTimeField(required=False, allow_null=True)
     fecha_fin = serializers.DateTimeField(required=False, allow_null=True)
     subeventos = SubeventoSerializer(many=True, required=False)
@@ -87,7 +104,12 @@ class SuperAdminMacroEventoSerializer(serializers.Serializer):
         mutable = data.copy() if hasattr(data, 'copy') else dict(data)
         if 'estado' in mutable and isinstance(mutable['estado'], str):
             mutable['estado'] = mutable['estado'].strip().lower()
+        if 'dificultad' in mutable and isinstance(mutable['dificultad'], str):
+            mutable['dificultad'] = mutable['dificultad'].strip().lower()
         return super().to_internal_value(mutable)
+    def validate(self, attrs):
+        validar_rango_fechas(attrs)
+        return attrs
 
 class SuperAdminActividadSerializer(serializers.Serializer):
     """Valida creación y edición de Cursos, Talleres, Foros y Subeventos."""
@@ -98,6 +120,11 @@ class SuperAdminActividadSerializer(serializers.Serializer):
     estado = serializers.ChoiceField(
         choices=['borrador', 'reclutando', 'publicada', 'en_curso', 'finalizada', 'cancelada'],
         default='borrador'
+    )
+    dificultad = serializers.ChoiceField(
+        choices=DIFICULTADES_VALIDAS,
+        required=False,
+        default='basico'
     )
     cupo_ilimitado = serializers.BooleanField(required=False, default=False)
     cupo_maximo = serializers.IntegerField(required=False, allow_null=True, min_value=1)
@@ -121,6 +148,8 @@ class SuperAdminActividadSerializer(serializers.Serializer):
             mutable['tipo'] = normalizar_tipo_actividad(mutable['tipo'])
         if 'estado' in mutable:
             mutable['estado'] = normalizar_estado_actividad(mutable['estado'])
+        if 'dificultad' in mutable and isinstance(mutable['dificultad'], str):
+            mutable['dificultad'] = mutable['dificultad'].strip().lower()
         return super().to_internal_value(mutable)
 
     def validate(self, attrs):
@@ -128,6 +157,9 @@ class SuperAdminActividadSerializer(serializers.Serializer):
             raise serializers.ValidationError({
                 "estado": "Los cursos no pueden tener estado 'reclutando'."
             })
+        # Los cursos no usan fecha de finalización; para los demás tipos se valida el rango recibido.
+        if attrs.get('tipo') != 'Curso':
+            validar_rango_fechas(attrs)
         return attrs
 
 # Serializadores de solicitudes de expositor
