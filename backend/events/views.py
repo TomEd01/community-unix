@@ -393,6 +393,7 @@ class SuperAdminMacroEventosView(APIView):
 
     def get(self, request):
         filtro_estado = (request.query_params.get('estado') or '').strip().lower()
+        # Normalizo la dificultad solicitada para filtrar los macroeventos.
         raw_dificultad = (request.query_params.get('dificultad') or '').strip().lower()
 
         eventos = MacroEvento.objects.exclude(
@@ -646,12 +647,22 @@ class SuperAdminActividadesView(APIView):
                     status=status.HTTP_400_BAD_REQUEST
                 )
             actividades_qs = actividades_qs.filter(estado=filtro_estado)
+
+        # Valido la dificultad solicitada y la aplico al queryset de actividades.
+        raw_dificultad = (request.query_params.get('dificultad') or '').strip().lower()
+        if raw_dificultad and raw_dificultad != 'todos':
+            if raw_dificultad not in DIFICULTADES_VALIDAS:
+                return Response(
+                    {"error": f"Dificultad inválida: '{raw_dificultad}'. Valores permitidos: basico, intermedio, avanzado."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+            actividades_qs = actividades_qs.filter(dificultad=raw_dificultad)
+
         if macro_evento_id:
             actividades_qs = actividades_qs.filter(macro_evento_id=macro_evento_id)
         elif solo_individuales:
             actividades_qs = actividades_qs.filter(macro_evento__titulo=CONTENEDOR_GENERAL_TITULO)
 
-    # Evita agregar actividades a macroeventos que ya están finalizados o archivados.
         return Response(
             # Esta vista administrativa incluye el PIN de asistencia en la respuesta.
             [serializar_actividad(act, incluir_pin=True) for act in actividades_qs],
@@ -669,6 +680,7 @@ class SuperAdminActividadesView(APIView):
                 macro_evento = MacroEvento.objects.get(id=macro_id)
             except MacroEvento.DoesNotExist:
                 return Response({"error": "El Evento padre indicado no existe."}, status=status.HTTP_404_NOT_FOUND)
+            # Evito agregar subeventos a macroeventos finalizados o archivados.
             if macro_evento.estado in ['finalizado', 'archivado']:
                 return Response(
                     {"error": "No se pueden agregar subeventos a un evento que ya está finalizado."},
@@ -690,12 +702,17 @@ class SuperAdminActividadesView(APIView):
         cupo_final = None if safe_data.get('cupo_ilimitado') else safe_data.get('cupo_maximo')
         geo = aplicar_reglas_lugar_y_fechas(tipo_db, safe_data)
 
+        # Si asigno la actividad a un macroevento real, heredo la dificultad de su padre.
+        es_subevento = macro_evento.titulo != CONTENEDOR_GENERAL_TITULO
+        dificultad_final = macro_evento.dificultad if es_subevento else safe_data.get('dificultad', 'basico')
+
         nueva_act = Actividad.objects.create(
             macro_evento=macro_evento,
             titulo=safe_data['titulo'].strip(),
             descripcion=safe_data.get('descripcion', '').strip(),
             tipo=tipo_db,
             estado=safe_data.get('estado', 'borrador'),
+            dificultad=dificultad_final,
             cupo_maximo=cupo_final,
             fecha_inicio=safe_data.get('fecha_inicio'),
             fecha_fin=geo['fecha_fin'],
@@ -785,8 +802,14 @@ class SuperAdminActividadDetailView(APIView):
             actividad.descripcion = safe_data['descripcion'].strip()
         if 'tipo' in safe_data:
             actividad.tipo = tipo_final
+        # Identifico si debo mantener la dificultad sincronizada con un macroevento real.
+        es_subevento = bool(actividad.macro_evento and actividad.macro_evento.titulo != CONTENEDOR_GENERAL_TITULO)
         if 'estado' in safe_data:
             actividad.estado = estado_final
+        if es_subevento:
+            actividad.dificultad = actividad.macro_evento.dificultad
+        elif 'dificultad' in safe_data:
+            actividad.dificultad = safe_data['dificultad']
         if 'fecha_inicio' in safe_data:
             actividad.fecha_inicio = safe_data['fecha_inicio']
         if 'puntos_xp' in safe_data:
@@ -821,6 +844,14 @@ class SuperAdminActividadDetailView(APIView):
                     actividad.instructor = Instructor.objects.get(id=safe_data['instructor_id'])
                 except Instructor.DoesNotExist:
                     return Response({"error": "El Instructor no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+        # Valido el rango resultante después de aplicar los cambios parciales.
+        if tipo_final != 'Curso' and actividad.fecha_inicio and actividad.fecha_fin:
+            if actividad.fecha_fin < actividad.fecha_inicio:
+                return Response(
+                    {"error": "La fecha de finalización no puede ser anterior a la fecha de inicio."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
 
         actividad.save()
         return Response({
