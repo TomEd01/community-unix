@@ -83,7 +83,9 @@ class _PortalEventsState extends State<PortalEvents> {
     });
 
     try {
-      final data = records(await PortalApi.request('eventos/'));
+      final data = widget.adminMode
+          ? await PortalApi.adminList(widget.type ?? 'Evento')
+          : records(await PortalApi.request('eventos/'));
       if (mounted) {
         setState(() => _events = data);
       }
@@ -99,15 +101,44 @@ class _PortalEventsState extends State<PortalEvents> {
   }
 
   Future<void> _editor([Map<String, dynamic>? event]) async {
-    await Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) =>
-            EventEditor(event: event, defaultType: widget.type ?? 'Evento'),
+    try {
+      final detail = event == null ? null
+          : await PortalApi.adminDetail(event['id'], event['tipo']);
+      if (!mounted) return;
+      await Navigator.push(context, MaterialPageRoute(
+        builder: (_) => EventEditor(
+          event: detail, defaultType: widget.type ?? 'Evento',
+        ),
+      ));
+      if (mounted) await _load();
+    } catch (e) {
+      if (mounted) notice(context, errorText(e));
+    }
+  }
+
+  Future<void> _deleteFromList(Map<String, dynamic> event) async {
+    if (_loading || event['estado'] == 'Finalizado') return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Eliminar actividad'),
+        content: Text('¿Eliminar "${event['titulo']}"?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Eliminar')),
+        ],
       ),
     );
-
-    if (mounted) await _load();
+    if (!mounted || confirmed != true || _loading) return;
+    setState(() => _loading = true);
+    try {
+      await PortalApi.deleteAdmin(event['id'], event['tipo']);
+      if (mounted) await _load();
+    } catch (e) {
+      if (mounted) notice(context, errorText(e));
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
   }
 
   List<Map<String, dynamic>> get _visibleEvents {
@@ -305,7 +336,8 @@ class _PortalEventsState extends State<PortalEvents> {
                   context,
                   MaterialPageRoute(
                     builder: (_) => EventDetail(
-                      id: _number(event['id']),
+                      id: event['id'],
+                      type: event['tipo'],
                       adminMode: widget.adminMode,
                     ),
                   ),
@@ -315,7 +347,7 @@ class _PortalEventsState extends State<PortalEvents> {
               },
               icon: const Icon(Icons.visibility_outlined, size: 18),
               label: Text(
-                'Ver ${event['tipo'] == 'Taller' ? 'taller' : 'evento'}',
+                'Ver ${event['tipo'] == 'Exposición' ? 'foro' : event['tipo'].toString().toLowerCase()}',
               ),
             ),
             if (widget.adminMode)
@@ -324,28 +356,26 @@ class _PortalEventsState extends State<PortalEvents> {
                   foregroundColor: _orange,
                   side: const BorderSide(color: _orange),
                 ),
-                onPressed: () => _editor(event),
+                onPressed: status == 'Finalizado' ? null : () => _editor(event),
                 icon: const Icon(Icons.edit_outlined, size: 18),
                 label: const Text('Editar'),
               ),
+            if (widget.adminMode && event['permite_solicitudes'] == true)
+              Tooltip(
+                message: 'Solicitudes pendientes de integración',
+                child: OutlinedButton.icon(
+                  onPressed: null,
+                  icon: Icon(Icons.people_outline),
+                  label: Text('Solicitudes'),
+                ),
+              ),
             if (widget.adminMode)
               OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: _textColor,
-                  side: BorderSide(color: _borderColor),
-                ),
-                onPressed: () async {
-                  await Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => EventApplications(event: event),
-                    ),
-                  );
-
-                  if (mounted) await _load();
-                },
-                icon: const Icon(Icons.people_outline, size: 18),
-                label: const Text('Solicitudes'),
+                onPressed: _loading || status == 'Finalizado' ? null : () => _deleteFromList(event),
+                style: OutlinedButton.styleFrom(foregroundColor: Colors.red,
+                  side: const BorderSide(color: Colors.red)),
+                icon: const Icon(Icons.delete_outline),
+                label: const Text('Eliminar'),
               ),
           ],
         ),
@@ -356,14 +386,14 @@ class _PortalEventsState extends State<PortalEvents> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          unlimited ? '$enrolled inscritos' : '$enrolled / $capacity inscritos',
+          event['tipo'] == 'Evento' && widget.adminMode || unlimited ? '$enrolled inscritos' : '$enrolled / $capacity inscritos',
           style: TextStyle(
             color: _textColor,
             fontWeight: FontWeight.w600,
           ),
         ),
         const SizedBox(height: 10),
-        if (!unlimited)
+        if (!unlimited && capacity > 0)
           ClipRRect(
             borderRadius: BorderRadius.circular(20),
             child: LinearProgressIndicator(
@@ -377,10 +407,12 @@ class _PortalEventsState extends State<PortalEvents> {
           ),
         const SizedBox(height: 10),
         Text(
-          unlimited ? 'Cupo ilimitado' : '$available lugares disponibles',
+          event['tipo'] == 'Evento' && widget.adminMode
+              ? '${event['total_subeventos'] ?? 0} subeventos'
+              : unlimited ? 'Cupo ilimitado' : '$available lugares disponibles',
           style: TextStyle(color: _muted, fontSize: 13),
         ),
-        if (!unlimited) ...[
+        if (!unlimited && capacity > 0) ...[
           const SizedBox(height: 4),
           Text(
             '${(progress * 100).round()}% ocupado',
@@ -465,7 +497,7 @@ class _PortalEventsState extends State<PortalEvents> {
     final filters = [
       'Todos',
       if (widget.adminMode) 'Borrador',
-      'Reclutando',
+      if (!widget.adminMode || widget.type != 'Evento') 'Reclutando',
       'Publicado',
       'Finalizado',
     ];
@@ -473,7 +505,7 @@ class _PortalEventsState extends State<PortalEvents> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        portalDataNotice(),
+        if (!widget.adminMode) portalDataNotice(),
         Wrap(
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
@@ -482,7 +514,7 @@ class _PortalEventsState extends State<PortalEvents> {
           children: [
             heading(
               widget.type == 'Exposición'
-                  ? 'Exposiciones individuales'
+                  ? 'Foros'
                   : widget.type == 'Taller'
                   ? 'Talleres y solicitudes'
                   : 'Eventos',
@@ -495,7 +527,7 @@ class _PortalEventsState extends State<PortalEvents> {
                 ),
                 onPressed: widget.onCreate ?? () => _editor(),
                 icon: const Icon(Icons.add),
-                label: Text('Crear ${(widget.type ?? 'Evento').toLowerCase()}'),
+                label: Text('Crear ${widget.type == 'Exposición' ? 'foro' : (widget.type ?? 'Evento').toLowerCase()}'),
               ),
           ],
         ),
@@ -519,7 +551,7 @@ class _PortalEventsState extends State<PortalEvents> {
                 SizedBox(
                   width: cardWidth,
                   child: _statCard(
-                    title: 'Total de talleres',
+                    title: widget.type == 'Evento' ? 'Total de eventos' : widget.type == 'Exposición' ? 'Total de foros' : 'Total de talleres',
                     value: total,
                     subtitle: 'Registrados en el sistema',
                     icon: Icons.school_outlined,
@@ -551,7 +583,7 @@ class _PortalEventsState extends State<PortalEvents> {
                   child: _statCard(
                     title: 'Inscritos',
                     value: enrolled,
-                    subtitle: 'En todos los talleres',
+                    subtitle: 'En las actividades listadas',
                     icon: Icons.group_outlined,
                     color: const Color(0xFFB49AFF),
                   ),
@@ -667,10 +699,11 @@ class _PortalEventsState extends State<PortalEvents> {
 }
 
 class EventDetail extends StatefulWidget {
-  final int id;
+  final Object id;
+  final String? type;
   final bool adminMode;
 
-  const EventDetail({super.key, required this.id, this.adminMode = false});
+  const EventDetail({super.key, required this.id, this.type, this.adminMode = false});
 
   @override
   State<EventDetail> createState() => _EventDetailState();
@@ -705,7 +738,9 @@ class _EventDetailState extends State<EventDetail> {
   Future<void> _load() async {
     try {
       final data = Map<String, dynamic>.from(
-        await PortalApi.request('eventos/${widget.id}/'),
+        widget.adminMode
+            ? await PortalApi.adminDetail(widget.id, widget.type ?? 'Evento')
+            : await PortalApi.request('eventos/${widget.id}/'),
       );
 
       if (mounted) {
@@ -839,7 +874,7 @@ class _EventDetailState extends State<EventDetail> {
     setState(() => _busy = true);
 
     try {
-      await PortalApi.request('eventos/${event['id']}/', method: 'DELETE');
+      await PortalApi.deleteAdmin(event['id'], event['tipo']);
 
       if (mounted) {
         Navigator.pop(context);
@@ -855,6 +890,305 @@ class _EventDetailState extends State<EventDetail> {
     }
   }
 
+  Future<void> _openSubevent(int index) async {
+    if (_event == null || _busy) return;
+
+    final subevents = records(
+      _event!['subeventos'] ?? [],
+    );
+
+    final sub = subevents[index];
+
+    final tipo = _activityLabel(sub['tipo']);
+
+    final cupo =
+        int.tryParse(
+          '${sub['cupo'] ?? sub['cupo_maximo'] ?? 30}',
+        ) ??
+        30;
+
+    final inscritos =
+        int.tryParse('${sub['inscritos'] ?? 0}') ?? 0;
+
+    final ilimitado = sub['cupo_ilimitado'] == true;
+
+    final encargados = records(
+      sub['encargados'] ?? [],
+    );
+
+    final disponibles =
+        (cupo - inscritos).clamp(0, cupo);
+
+    final accion = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(
+        builder: (pageContext) => PortalScaffold(
+          showDataNotice: !widget.adminMode,
+          title: 'Subevento · ${sub['titulo']}',
+
+          child: panel(
+            child: Column(
+              crossAxisAlignment:
+                  CrossAxisAlignment.stretch,
+
+              children: [
+                // NOMBRE Y ESTADO
+
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+
+                  children: [
+                    heading('${sub['titulo']}'),
+
+                    badge(
+                      '${sub['estado'] ?? 'Borrador'}',
+                    ),
+                  ],
+                ),
+
+                Text('${sub['descripcion'] ?? ''}'),
+
+                const SizedBox(height: 24),
+
+                // INFORMACIÓN GENERAL
+
+                Wrap(
+                  spacing: 24,
+                  runSpacing: 14,
+
+                  children: [
+                    Text(
+                      'Tipo: ${tipo[0].toUpperCase()}'
+                      '${tipo.substring(1)}',
+                    ),
+
+                    Text(
+                      '📅 ${eventDate(sub['fecha'] ?? _event!['fecha'])}',
+                    ),
+
+                    Text(
+                      'Lugar: ${sub['lugar'] ?? 'Sin asignar'}',
+                    ),
+
+                    Text(
+                      ilimitado
+                          ? 'Cupo: ilimitado'
+                          : 'Cupo: $cupo personas',
+                    ),
+                  ],
+                ),
+
+                const SizedBox(height: 22),
+
+                // INSCRITOS
+
+                Text(
+                  ilimitado
+                      ? '$inscritos inscritos · Cupo ilimitado'
+                      : '$inscritos inscritos · '
+                          '$disponibles lugares disponibles',
+                ),
+
+                const SizedBox(height: 10),
+
+                if (!ilimitado && cupo > 0)
+                  LinearProgressIndicator(
+                    value: (inscritos / cupo)
+                        .clamp(0.0, 1.0)
+                        .toDouble(),
+
+                    color: disponibles == 0
+                        ? Colors.red
+                        : UnixColors.link,
+                  ),
+
+                const SizedBox(height: 24),
+
+                // ENCARGADOS
+
+                const Text(
+                  'Encargados',
+
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+
+                const SizedBox(height: 10),
+
+                if (encargados.isEmpty)
+                  muted('Sin encargados asignados.'),
+
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+
+                  children: [
+                    for (final encargado in encargados)
+                      Chip(
+                        avatar: const Icon(
+                          Icons.person_outline,
+                          size: 18,
+                        ),
+
+                        label: Text(
+                          '${encargado['nombre'] ?? encargado['nombre_completo'] ?? ''}',
+                        ),
+                      ),
+                  ],
+                ),
+
+                const SizedBox(height: 24),
+
+                // BOTONES DE ADMINISTRACIÓN
+
+                if (widget.adminMode && sub['estado'] != 'Finalizado' && _event?['estado'] != 'Finalizado')
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 12,
+
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: () {
+                          Navigator.pop(
+                            pageContext,
+                            'editar',
+                          );
+                        },
+
+                        icon: const Icon(
+                          Icons.edit_outlined,
+                        ),
+
+                        label: const Text('Editar'),
+                      ),
+
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.red,
+
+                          side: const BorderSide(
+                            color: Colors.red,
+                          ),
+                        ),
+
+                        onPressed: () {
+                          Navigator.pop(
+                            pageContext,
+                            'eliminar',
+                          );
+                        },
+
+                        icon: const Icon(
+                          Icons.delete_outline,
+                        ),
+
+                        label: const Text('Eliminar'),
+                      ),
+                    ],
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    if (!mounted || !widget.adminMode) return;
+
+    // EDITAR SUBEVENTO
+
+    if (accion == 'editar') {
+      final result =
+          await Navigator.push<Map<String, dynamic>>(
+        context,
+
+        MaterialPageRoute(
+          builder: (_) => EventEditor(
+            event: sub,
+            isSubevent: true,
+            initialDate: DateTime.tryParse(
+              '${_event!['fecha']}',
+            )?.toLocal(),
+
+            initialPlace:
+                '${_event!['lugar'] ?? ''}',
+          ),
+        ),
+      );
+
+      if (result == null || !mounted) return;
+
+      await _saveSubeventChange(sub, result);
+    }
+
+    // ELIMINAR SUBEVENTO
+
+    if (accion == 'eliminar') {
+      final confirmed = await showDialog<bool>(
+        context: context,
+
+        builder: (dialogContext) => AlertDialog(
+          title: Text('Eliminar $tipo'),
+
+          content: Text(
+            '¿Seguro que deseas eliminar '
+            '"${sub['titulo']}"? '
+            'Esta acción no se puede deshacer.',
+          ),
+
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(
+                dialogContext,
+                false,
+              ),
+
+              child: const Text('Cancelar'),
+            ),
+
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: Colors.red,
+                foregroundColor: Colors.white,
+              ),
+
+              onPressed: () => Navigator.pop(
+                dialogContext,
+                true,
+              ),
+
+              child: const Text('Eliminar'),
+            ),
+          ],
+        ),
+      );
+
+      if (confirmed != true || !mounted) return;
+
+      await _saveSubeventChange(sub, null);
+    }
+  }
+
+  Future<void> _saveSubeventChange(
+    Map<String, dynamic> sub, Map<String, dynamic>? result,
+  ) async {
+    if (_busy || !widget.adminMode) return;
+    setState(() => _busy = true);
+    try {
+      if (result == null) {
+        await PortalApi.deleteAdmin(sub['id'], sub['tipo']);
+      } else {
+        await PortalApi.saveSubevent(widget.id, result, id: sub['id']);
+      }
+      if (mounted) await _load();
+    } catch (e) {
+      if (mounted) notice(context, errorText(e));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   // DISEÑO DE LA VENTANA
 
   @override
@@ -865,6 +1199,7 @@ class _EventDetailState extends State<EventDetail> {
 
     if (e == null || _error != null) {
       return PortalScaffold(
+        showDataNotice: !widget.adminMode,
         title: 'Actividad',
 
         child: _error != null
@@ -875,11 +1210,11 @@ class _EventDetailState extends State<EventDetail> {
 
     final tipo = _activityLabel(e['tipo']);
 
-    final date = DateTime.parse(e['fecha']).toLocal();
+    final date = DateTime.tryParse('${e['fecha']}')?.toLocal();
 
     final open =
         ['Reclutando', 'Publicado'].contains(e['estado']) &&
-        date.isAfter(DateTime.now());
+        (date?.isAfter(DateTime.now()) ?? false);
 
     final full = e['cupo_ilimitado'] != true && e['disponibles'] == 0;
 
@@ -888,6 +1223,7 @@ class _EventDetailState extends State<EventDetail> {
     final isAdmin = widget.adminMode;
 
     return PortalScaffold(
+      showDataNotice: !widget.adminMode,
       title: tipo[0].toUpperCase() + tipo.substring(1),
 
       child: panel(
@@ -913,17 +1249,18 @@ class _EventDetailState extends State<EventDetail> {
               runSpacing: 14,
 
               children: [
-                Text('📅 ${eventDate(e['fecha'])}'),
+                if (e['fecha'] != null) Text('📅 ${eventDate(e['fecha'])}'),
+                if (e['fecha_fin'] != null) Text('Fin: ${eventDate(e['fecha_fin'])}'),
 
-                Text('Lugar: ${e['lugar']}'),
+                if (e['tipo'] != 'Evento' || !isAdmin) Text('Lugar: ${e['lugar']}'),
 
-                Text(
+                if (e['tipo'] != 'Evento' || !isAdmin) Text(
                   e['cupo_ilimitado'] == true
                       ? 'Cupo: ilimitado'
                       : 'Cupo: ${e['cupo']} personas',
                 ),
 
-                if (e['puntos_xp'] != null)
+                if (e['puntos_xp'] != null && e['es_subevento'] != true)
                   Text('Experiencia: ${e['puntos_xp']} XP'),
               ],
             ),
@@ -932,7 +1269,9 @@ class _EventDetailState extends State<EventDetail> {
 
             // INSCRITOS
             Text(
-              e['cupo_ilimitado'] == true
+              isAdmin && e['tipo'] == 'Evento'
+                  ? '${e['inscritos']} inscritos'
+                  : e['cupo_ilimitado'] == true
                   ? '${e['inscritos']} inscritos · Cupo ilimitado'
                   : '${e['inscritos']} inscritos · '
                         '${e['disponibles']} lugares disponibles',
@@ -940,7 +1279,7 @@ class _EventDetailState extends State<EventDetail> {
 
             const SizedBox(height: 10),
 
-            if (e['cupo_ilimitado'] != true)
+            if (e['cupo_ilimitado'] != true && (e['cupo'] as num? ?? 0) > 0)
               LinearProgressIndicator(
                 value: ((e['inscritos'] as num) / (e['cupo'] as num))
                     .clamp(0, 1)
@@ -978,31 +1317,72 @@ class _EventDetailState extends State<EventDetail> {
               const SizedBox(height: 16),
             ],
 
+            if (isAdmin && e['tipo'] == 'Curso') ...[
+              heading('Contenido del curso'),
+              for (final block in records(e['contenido_bloques'] ?? []))
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: block['tipo'] == 'enlace'
+                      ? TextButton(onPressed: () => openPortalLink(context, '${block['contenido'] ?? ''}'), child: Text('${block['contenido'] ?? ''}'))
+                      : Text('${block['contenido'] ?? ''}'),
+                ),
+            ],
+
             // SUBEVENTOS
+
             if (records(e['subeventos'] ?? []).isNotEmpty) ...[
+              const SizedBox(height: 12),
+
               const Text(
                 'Subeventos',
 
-                style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                style: TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.bold,
+                ),
               ),
 
               const SizedBox(height: 12),
 
-              for (final sub in records(e['subeventos'] ?? []))
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
+              for (
+                var i = 0;
+                i < records(e['subeventos'] ?? []).length;
+                i++
+              )
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
 
-                  leading: const Icon(Icons.event_note_outlined),
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.all(18),
 
-                  title: Text('${sub['titulo']}'),
+                      alignment: Alignment.centerLeft,
+                    ),
 
-                  subtitle: Text(
-                    '${sub['descripcion'] ?? ''}\n'
-                    '${sub['lugar']} · '
-                    'Cupo: ${sub['cupo'] ?? sub['cupo_maximo'] ?? 30} personas',
+                    onPressed: _busy
+                        ? null
+                        : () => _openSubevent(i),
+
+                    icon: const Icon(
+                      Icons.event_note_outlined,
+                    ),
+
+                    label: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Subevento · '
+                            '${e['subeventos'][i]['titulo']}',
+                          ),
+                        ),
+
+                        const Icon(
+                          Icons.arrow_forward_ios_rounded,
+                          size: 16,
+                        ),
+                      ],
+                    ),
                   ),
-
-                  isThreeLine: true,
                 ),
 
               const SizedBox(height: 20),
@@ -1020,25 +1400,24 @@ class _EventDetailState extends State<EventDetail> {
 
                 if (isAdmin) ...[
                   OutlinedButton.icon(
-                    onPressed: _busy
-                        ? null
-                        : () async {
-                            await Navigator.push(
-                              context,
-
-                              MaterialPageRoute(
-                                builder: (_) => EventApplications(event: e),
-                              ),
-                            );
-
-                            if (mounted) await _load();
-                          },
-
-                    icon: const Icon(Icons.people_outline),
-
-                    label: const Text('Revisar solicitudes'),
+                    onPressed: _busy || e['estado'] == 'Finalizado' ? null : () async {
+                      await Navigator.push(context, MaterialPageRoute(
+                        builder: (_) => EventEditor(event: e, defaultType: e['tipo']),
+                      ));
+                      if (mounted) await _load();
+                    },
+                    icon: const Icon(Icons.edit_outlined),
+                    label: const Text('Editar'),
                   ),
-
+                  if (e['permite_solicitudes'] == true)
+                    Tooltip(
+                      message: 'Solicitudes pendientes de integración',
+                      child: OutlinedButton.icon(
+                        onPressed: null,
+                        icon: Icon(Icons.people_outline),
+                        label: Text('Revisar solicitudes'),
+                      ),
+                    ),
                   OutlinedButton.icon(
                     style: OutlinedButton.styleFrom(
                       foregroundColor: Colors.red,
@@ -1046,7 +1425,7 @@ class _EventDetailState extends State<EventDetail> {
                       side: const BorderSide(color: Colors.red),
                     ),
 
-                    onPressed: _busy ? null : _deleteActivity,
+                    onPressed: _busy || e['estado'] == 'Finalizado' ? null : _deleteActivity,
 
                     icon: const Icon(Icons.delete_outline),
 
@@ -1083,11 +1462,11 @@ class _EventDetailState extends State<EventDetail> {
                       (e['tipo'] == 'Exposición' ||
                           e['tipo'] == 'Foro' ||
                           (e['estado'] == 'Reclutando' &&
-                              date.isAfter(DateTime.now()))))
+                              (date?.isAfter(DateTime.now()) ?? false))))
                     OutlinedButton.icon(
                       onPressed: _busy ||
                               e['estado'] != 'Reclutando' ||
-                              !date.isAfter(DateTime.now())
+                              !(date?.isAfter(DateTime.now()) ?? false)
                           ? null
                           : _apply,
 
@@ -1377,8 +1756,18 @@ class _EventApplicationsState extends State<EventApplications> {
 class EventEditor extends StatefulWidget {
   final Map<String, dynamic>? event;
   final String defaultType;
+  final bool isSubevent;
+  final DateTime? initialDate;
+  final String initialPlace;
 
-  const EventEditor({super.key, this.event, this.defaultType = 'Evento'});
+  const EventEditor({
+    super.key,
+    this.event,
+    this.defaultType = 'Evento',
+    this.isSubevent = false,
+    this.initialDate,
+    this.initialPlace = '',
+  });
 
   @override
   State<EventEditor> createState() => _EventEditorState();
@@ -1406,6 +1795,8 @@ class _EventEditorState extends State<EventEditor> {
   final _search = TextEditingController();
 
   late DateTime _date;
+  DateTime? _endDate;
+  bool _hasStartDate = true;
   late String _state, _type;
 
   String get _typeLabel => _type == 'Exposición' ? 'foro' : _type.toLowerCase();
@@ -1418,6 +1809,7 @@ class _EventEditorState extends State<EventEditor> {
 
   List<String> _places = [];
 
+  int _catalogRevision = 0;
   bool _loading = true;
   bool _saving = false;
   bool _unlimited = false;
@@ -1434,26 +1826,59 @@ class _EventEditorState extends State<EventEditor> {
 
     _subevents = records(e?['subeventos'] ?? []);
 
-    _title = TextEditingController(text: e?['titulo'] ?? '');
+    _title = TextEditingController(
+      text: e?['titulo'] ?? '',
+    );
 
-    _description = TextEditingController(text: e?['descripcion'] ?? '');
+    _description = TextEditingController(
+      text: e?['descripcion'] ?? '',
+    );
 
-    _place = TextEditingController(text: _normalizePlace(e?['lugar'] ?? ''));
+    final lugar = _normalizePlace(
+      '${e?['lugar'] ?? widget.initialPlace}',
+    );
 
-    _capacity = TextEditingController(text: '${e?['cupo'] ?? 30}');
+    _place = TextEditingController(
+      text: widget.isSubevent &&
+              lugar.toLowerCase() == 'laboratorio de ejemplo'
+          ? ''
+          : lugar,
+    );
 
-    _xp = TextEditingController(text: '${e?['puntos_xp'] ?? 10}');
+    _capacity = TextEditingController(
+      text: '${_unlimited ? 30 : e?['cupo'] ?? e?['cupo_maximo'] ?? 30}',
+    );
 
-    _date = e == null
-        ? DateTime.now().add(const Duration(days: 1))
-        : DateTime.parse(e['fecha']).toLocal();
+    _xp = TextEditingController(
+      text: '${e?['puntos_xp'] ?? 10}',
+    );
 
+    _date = DateTime.tryParse(
+          '${e?['fecha'] ?? ''}',
+        )?.toLocal() ??
+        widget.initialDate ??
+        DateTime.now().add(const Duration(days: 1));
+
+    _hasStartDate = e == null || e['fecha'] != null || widget.initialDate != null;
+    _endDate = DateTime.tryParse('${e?['fecha_fin'] ?? ''}')?.toLocal();
     _state = e?['estado'] ?? 'Borrador';
+
     _type = e?['tipo'] ?? widget.defaultType;
+
+    if (widget.isSubevent) {
+      _type = switch (_type.toLowerCase()) {
+        'taller' => 'Taller',
+        'curso' => 'Curso',
+        'foro' || 'exposición' || 'exposicion' => 'Exposición',
+        _ => 'Taller',
+      };
+    }
 
     _selected = records(e?['encargados'] ?? []);
 
-    _content.addAll(records(e?['contenido_bloques'] ?? []));
+    _content.addAll(
+      records(e?['contenido_bloques'] ?? []),
+    );
 
     _load();
   }
@@ -1473,50 +1898,33 @@ class _EventEditorState extends State<EventEditor> {
   // CARGAR CATÁLOGOS
 
   Future<void> _load() async {
+    final revision = ++_catalogRevision;
     setState(() {
       _loading = true;
       _error = null;
     });
-
     try {
       final catalog = Map<String, dynamic>.from(
-        await PortalApi.request('/superadmin/eventos/catalogos/', method: 'GET')
-            as Map,
+        await PortalApi.adminRequest('/superadmin/eventos/catalogos/',
+          query: {'q': _search.text.trim()},
+        ) as Map,
       );
-
-      final places = records(
-        catalog['lugares_itc'],
-      ).map((item) => item['nombre'] as String).toList();
-
-      final instructors = records(catalog['instructores']);
-      final exhibitors = records(catalog['alumnos_expositores']);
-
-      if (!mounted) return;
-
+      if (!mounted || revision != _catalogRevision) return;
       setState(() {
-        _places = places;
-
-        _instructors = [
-          for (final item in instructors)
-            {
-              ...item,
-              'id': 'instructor:${item['instructor_id']}',
-              'nombre': item['nombre_completo'],
-            },
-          for (final item in exhibitors)
-            {
-              ...item,
-              'id': 'expositor:${item['expositor_id']}',
-              'nombre': item['nombre_completo'],
-            },
-        ];
+        _places = records(catalog['lugares_itc'])
+            .map((item) => item['nombre'].toString()).toList();
+        _instructors = records(catalog['instructores']).map((item) => {
+          ...item,
+          'id': item['instructor_id'],
+          'nombre': item['nombre_completo'],
+        }).toList();
       });
     } catch (e) {
-      if (mounted) {
+      if (mounted && revision == _catalogRevision) {
         setState(() => _error = errorText(e));
       }
     } finally {
-      if (mounted) {
+      if (mounted && revision == _catalogRevision) {
         setState(() => _loading = false);
       }
     }
@@ -1536,6 +1944,7 @@ class _EventEditorState extends State<EventEditor> {
 
     setState(() {
       _date = DateTime(d.year, d.month, d.day, _date.hour, _date.minute);
+      _hasStartDate = true;
     });
   }
 
@@ -1551,6 +1960,7 @@ class _EventEditorState extends State<EventEditor> {
 
     setState(() {
       _date = DateTime(_date.year, _date.month, _date.day, t.hour, t.minute);
+      _hasStartDate = true;
     });
   }
 
@@ -1630,13 +2040,6 @@ class _EventEditorState extends State<EventEditor> {
                     subtitle: Text('${sub['inscritos']}'),
                   ),
 
-                if (sub['puntos_xp'] != null)
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.bolt_rounded),
-                    title: const Text('Experiencia'),
-                    subtitle: Text('${sub['puntos_xp']} XP'),
-                  ),
               ],
             ),
           ),
@@ -1714,8 +2117,10 @@ class _EventEditorState extends State<EventEditor> {
 
         content: Text(
           '¿Seguro que deseas eliminar el $tipo '
-          '"${sub['titulo']}"? '
-          'El cambio se aplicará al guardar el evento principal.',
+          '"${sub['titulo']}"? ' +
+          (widget.event == null
+              ? 'El cambio se aplicará al guardar el evento principal.'
+              : 'El cambio se guardará inmediatamente.'),
         ),
 
         actions: [
@@ -1741,9 +2146,18 @@ class _EventEditorState extends State<EventEditor> {
 
     if (confirmed != true || !mounted) return;
 
-    setState(() {
-      _subevents.remove(sub);
-    });
+    if (widget.event != null) {
+      setState(() => _saving = true);
+      try {
+        await PortalApi.deleteAdmin(sub['id'], sub['tipo']);
+      } catch (e) {
+        if (mounted) notice(context, errorText(e));
+        return;
+      } finally {
+        if (mounted) setState(() => _saving = false);
+      }
+    }
+    if (mounted) setState(() => _subevents.remove(sub));
   }
 
   // DISEÑO DE LAS TARJETAS DE SUBEVENTOS
@@ -1848,11 +2262,6 @@ class _EventEditorState extends State<EventEditor> {
                 color: disponibles == 0 ? Colors.red : UnixColors.link,
               ),
 
-            if (sub['puntos_xp'] != null) ...[
-              const SizedBox(height: 10),
-              badge('${sub['puntos_xp']} XP'),
-            ],
-
             const SizedBox(height: 14),
 
             // BOTONES DE ADMINISTRACIÓN
@@ -1871,7 +2280,7 @@ class _EventEditorState extends State<EventEditor> {
 
                 // EDITAR
                 OutlinedButton.icon(
-                  onPressed: _saving ? null : () => _editSubevent(index),
+                  onPressed: _saving || (sub['id'] != null && sub['estado'] == 'Finalizado') ? null : () => _editSubevent(index),
 
                   icon: const Icon(Icons.edit_outlined),
 
@@ -1898,7 +2307,7 @@ class _EventEditorState extends State<EventEditor> {
                     side: const BorderSide(color: Colors.red),
                   ),
 
-                  onPressed: _saving ? null : () => _deleteSubevent(index),
+                  onPressed: _saving || (sub['id'] != null && sub['estado'] == 'Finalizado') ? null : () => _deleteSubevent(index),
 
                   icon: const Icon(Icons.delete_outline),
 
@@ -1915,250 +2324,53 @@ class _EventEditorState extends State<EventEditor> {
   // CREAR O EDITAR SUBEVENTOS
 
   Future<void> _editSubevent([int? index]) async {
-    final previous = index == null ? null : _subevents[index];
+    final previous = index == null
+        ? null
+        : _subevents[index];
 
-    final draft = <String, dynamic>{
-      ...?previous,
-
-      'titulo': previous?['titulo'] ?? '',
-
-      'tipo': switch (previous?['tipo']?.toString().trim().toLowerCase()) {
-        'taller' => 'Taller',
-        'exposición' || 'exposicion' || 'foro' => 'Exposición',
-        'curso' => 'Curso',
-        _ => null,
-      },
-
-      'descripcion': previous?['descripcion'] ?? '',
-
-      'lugar': previous?['lugar'] ?? _place.text.trim(),
-
-      'cupo': previous?['cupo'] ?? previous?['cupo_maximo'] ?? 30,
-    };
-
-    final places = <String>{
-      ..._places
-          .map((place) => place.trim())
-          .where(
-            (place) =>
-                place.isNotEmpty &&
-                place.toLowerCase() != 'laboratorio de ejemplo',
-          ),
-    };
-
-    final savedPlace = '${draft['lugar'] ?? ''}'.trim();
-
-    String selectedPlace = places.contains(savedPlace) ? savedPlace : '';
-
-    draft['lugar'] = draft['tipo'] == 'Curso' ? _online : selectedPlace;
-
-    final formKey = GlobalKey<FormState>();
-
-    final result = await showDialog<Map<String, dynamic>>(
-      context: context,
-
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          return AlertDialog(
-            title: Text(
-              index == null
-                  ? 'Añadir subevento'
-                  : 'Editar ${_subeventType(previous!)}',
-            ),
-
-            content: SizedBox(
-              width: 460,
-
-              child: SingleChildScrollView(
-                child: Form(
-                  key: formKey,
-
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-
-                    children: [
-                      // NOMBRE
-
-                      TextFormField(
-                        initialValue: '${draft['titulo']}',
-                        maxLength: 160,
-
-                        decoration: const InputDecoration(
-                          labelText: 'Nombre del subevento',
-                          hintText: 'Ej. Fibra óptica',
-                        ),
-
-                        validator: requiredText,
-
-                        onChanged: (v) => draft['titulo'] = v.trim(),
-                      ),
-
-                      const SizedBox(height: 12),
-
-                      // TIPO DE ACTIVIDAD
-                      DropdownButtonFormField<String>(
-                        initialValue: draft['tipo'] as String?,
-                        isExpanded: true,
-
-                        decoration: const InputDecoration(
-                          labelText: 'Tipo de actividad',
-                        ),
-
-                        items: const [
-                          DropdownMenuItem(
-                            value: 'Taller',
-                            child: Text('Taller'),
-                          ),
-
-                          DropdownMenuItem(
-                            value: 'Exposición',
-                            child: Text('Foro'),
-                          ),
-
-                          DropdownMenuItem(
-                            value: 'Curso',
-                            child: Text('Curso'),
-                          ),
-                        ],
-
-                        validator: requiredText,
-
-                        onChanged: (value) {
-                          setDialogState(() {
-                            draft['tipo'] = value;
-
-                            draft['lugar'] = value == 'Curso'
-                                ? _online
-                                : selectedPlace;
-                          });
-                        },
-                      ),
-
-                      const SizedBox(height: 12),
-
-                      // DESCRIPCIÓN
-                      TextFormField(
-                        initialValue: '${draft['descripcion']}',
-                        maxLines: 3,
-
-                        decoration: const InputDecoration(
-                          labelText: 'Descripción',
-                        ),
-
-                        onChanged: (v) => draft['descripcion'] = v.trim(),
-                      ),
-
-                      const SizedBox(height: 12),
-
-                      // LUGAR O MODALIDAD
-                      if (draft['tipo'] == 'Curso')
-                        const InputDecorator(
-                          decoration: InputDecoration(
-                            labelText: 'Lugar o modalidad',
-                          ),
-
-                          child: Text(_online),
-                        )
-                      else
-                        DropdownButtonFormField<String>(
-                          initialValue: selectedPlace.isEmpty
-                              ? null
-                              : selectedPlace,
-
-                          isExpanded: true,
-
-                          decoration: const InputDecoration(labelText: 'Lugar'),
-
-                          items: [
-                            for (final place in places)
-                              DropdownMenuItem<String>(
-                                value: place,
-                                child: Text(place),
-                              ),
-                          ],
-
-                          validator: requiredText,
-
-                          onChanged: (value) {
-                            selectedPlace = value ?? '';
-                            draft['lugar'] = selectedPlace;
-                          },
-                        ),
-
-                      const SizedBox(height: 12),
-
-                      // CUPO DEL SUBEVENTO
-                      TextFormField(
-                        initialValue: '${draft['cupo']}',
-                        keyboardType: TextInputType.number,
-
-                        decoration: const InputDecoration(
-                          labelText: 'Cupo del subevento',
-                        ),
-
-                        onChanged: (v) =>
-                            draft['cupo'] = int.tryParse(v.trim()),
-
-                        validator: (v) {
-                          final n = int.tryParse((v ?? '').trim());
-
-                          if (n == null || n < 1 || n > 100000) {
-                            return 'Ingresa un cupo de 1 a 100000.';
-                          }
-
-                          final inscritos =
-                              int.tryParse('${previous?['inscritos'] ?? 0}') ??
-                              0;
-
-                          if (n < inscritos) {
-                            return 'Ya hay $inscritos inscritos.';
-                          }
-
-                          return null;
-                        },
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(dialogContext),
-                child: const Text('Cancelar'),
-              ),
-
-              FilledButton(
-                onPressed: () {
-                  if (!formKey.currentState!.validate()) return;
-
-                  if (draft['tipo'] == 'Curso') {
-                    draft['lugar'] = _online;
-                  }
-
-                  Navigator.pop(dialogContext, draft);
-                },
-
-                child: Text(
-                  index == null ? 'Guardar subevento' : 'Guardar cambios',
-                ),
-              ),
-            ],
-          );
-        },
+    final result = await Navigator.push<Map<String, dynamic>>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => EventEditor(
+          event: previous,
+          defaultType: 'Taller',
+          isSubevent: true,
+          initialDate: _date,
+          initialPlace: _place.text.trim(),
+        ),
       ),
     );
 
     if (result == null || !mounted) return;
 
-    setState(() {
-      if (index == null) {
-        _subevents.add(result);
-      } else {
-        _subevents[index] = result;
+    if (widget.event != null) {
+      setState(() => _saving = true);
+      try {
+        final saved = await PortalApi.saveSubevent(
+          widget.event!['id'], result, id: previous?['id'],
+        );
+        if (!mounted) return;
+        setState(() {
+          if (index == null) {
+            _subevents.add(saved);
+          } else {
+            _subevents[index] = saved;
+          }
+        });
+      } catch (e) {
+        if (mounted) notice(context, errorText(e));
+      } finally {
+        if (mounted) setState(() => _saving = false);
       }
-    });
+    } else {
+      setState(() {
+        if (index == null) {
+          _subevents.add(result);
+        } else {
+          _subevents[index] = result;
+        }
+      });
+    }
   }
 
   // ELIMINAR ACTIVIDAD PRINCIPAL
@@ -2206,10 +2418,7 @@ class _EventEditorState extends State<EventEditor> {
     setState(() => _saving = true);
 
     try {
-      await PortalApi.request(
-        'eventos/${widget.event!['id']}/',
-        method: 'DELETE',
-      );
+      await PortalApi.deleteAdmin(widget.event!['id'], _type);
 
       if (mounted) {
         Navigator.pop(context, '__deleted__');
@@ -2228,58 +2437,97 @@ class _EventEditorState extends State<EventEditor> {
   // GUARDAR ACTIVIDAD
 
   Future<void> _save() async {
-    if (_saving || !_key.currentState!.validate()) return;
-
-    final state = _state;
-
-    if (state != 'Borrador' &&
-        state != 'Finalizado' &&
-        !_date.isAfter(DateTime.now())) {
-      notice(context, 'Selecciona una fecha futura.');
-
+    if (_saving || (widget.event?['id'] != null && widget.event?['estado'] == 'Finalizado') || !_key.currentState!.validate()) {
       return;
     }
 
+    final state = _state;
+
+    if (widget.event == null && _hasStartDate && state != 'Borrador' &&
+        state != 'Finalizado' && !_date.isAfter(DateTime.now())) {
+      notice(context, 'Selecciona una fecha futura.');
+      return;
+    }
+
+    if (_hasStartDate && _type != 'Curso' && _endDate != null && _endDate!.isBefore(_date)) {
+      notice(context, 'La fecha final no puede ser anterior a la inicial.');
+      return;
+    }
     setState(() => _saving = true);
 
     try {
+      final capacity = _type == 'Evento' || _unlimited
+          ? 30
+          : int.parse(_capacity.text.trim());
+
       final data = <String, dynamic>{
         'titulo': _title.text.trim(),
 
         'descripcion': _description.text.trim(),
 
-        'lugar': _type == 'Curso' ? _online : _normalizePlace(_place.text),
+        'lugar': _type == 'Curso'
+            ? _online
+            : _normalizePlace(_place.text),
 
-        'cupo': _unlimited ? 30 : int.parse(_capacity.text.trim()),
+        'cupo': capacity,
 
         'cupo_ilimitado': _unlimited,
 
-        if (_type == 'Evento') 'subeventos': _subevents,
-
-        if (_type == 'Curso') 'contenido_bloques': _content,
-
-        'fecha': _date.toUtc().toIso8601String(),
+        'fecha': _hasStartDate ? _date.toUtc().toIso8601String() : null,
+        'fecha_fin': _type == 'Curso' ? null : _endDate?.toUtc().toIso8601String(),
 
         'tipo': _type,
 
-        'puntos_xp': int.parse(_xp.text.trim()),
-
         'estado': state,
 
-        'encargados_ids': _selected.map((i) => i['id']).toList(),
+        'encargados_ids': _selected
+            .map((i) => i['id'])
+            .toList(),
+
+        if (!widget.isSubevent && _type != 'Evento')
+          'puntos_xp': int.parse(_xp.text.trim()),
+
+        if (!widget.isSubevent && _type == 'Evento')
+          'subeventos': _subevents.map((sub) {
+            return Map<String, dynamic>.from(sub)
+              ..remove('puntos_xp');
+          }).toList(),
+
+        if (!widget.isSubevent && _type == 'Curso')
+          'contenido_bloques': _content,
       };
+
+      // GUARDAR SUBEVENTO DENTRO DEL EVENTO PRINCIPAL.
+
+      if (widget.isSubevent) {
+        final subevent = <String, dynamic>{
+          ...?widget.event,
+          ...data,
+
+          'encargados': _selected
+              .map((i) => Map<String, dynamic>.from(i))
+              .toList(),
+
+          'inscritos': widget.event?['inscritos'] ?? 0,
+
+          if (widget.event?.containsKey('cupo_maximo') == true)
+            'cupo_maximo': capacity,
+        };
+
+        subevent.remove('puntos_xp');
+
+        if (mounted) {
+          Navigator.pop(context, subevent);
+        }
+
+        return;
+      }
+
+      // GUARDAR ACTIVIDAD PRINCIPAL.
 
       final event = widget.event;
 
-      if (event == null) {
-        await PortalApi.createActivity(data);
-      } else {
-        await PortalApi.request(
-          'eventos/${event['id']}/',
-          method: 'PATCH',
-          data: data,
-        );
-      }
+      await PortalApi.saveAdmin(data, id: event?['id']);
 
       if (mounted) {
         Navigator.pop(context, _type);
@@ -2307,7 +2555,7 @@ class _EventEditorState extends State<EventEditor> {
         .where(
           (i) =>
               !_selected.any((s) => s['id'] == i['id']) &&
-              '${i['nombre']} ${i['numero_control']}'.toLowerCase().contains(q),
+              '${i['nombre']} ${i['numero_control']} ${i['email']}'.toLowerCase().contains(q),
         )
         .toList();
 
@@ -2347,7 +2595,7 @@ class _EventEditorState extends State<EventEditor> {
 
                 icon: const Icon(Icons.calendar_today),
 
-                label: Text('${_date.day}/${_date.month}/${_date.year}'),
+                label: Text(_hasStartDate ? '${_date.day}/${_date.month}/${_date.year}' : 'Fecha inicial'),
               ),
             ),
 
@@ -2370,74 +2618,114 @@ class _EventEditorState extends State<EventEditor> {
 
         const SizedBox(height: 16),
 
-        // TIPO DE ACTIVIDAD PRINCIPAL
+        if (_hasStartDate)
+          TextButton(onPressed: () => setState(() => _hasStartDate = false), child: const Text('Sin fecha inicial')),
+        if (_type != 'Curso') ...[
+          Row(children: [
+            Expanded(child: OutlinedButton.icon(
+              icon: const Icon(Icons.event),
+              label: Text(_endDate == null ? 'Fecha final (opcional)' : eventDate(_endDate!.toIso8601String())),
+              onPressed: () async {
+                final day = await showDatePicker(
+                  context: context,
+                  initialDate: _endDate ?? _date,
+                  firstDate: DateTime(2020),
+                  lastDate: DateTime(2100),
+                );
+                if (day == null || !mounted) return;
+                final time = await showTimePicker(
+                  context: context,
+                  initialTime: TimeOfDay.fromDateTime(_endDate ?? _date),
+                );
+                if (time == null || !mounted) return;
+                setState(() => _endDate = DateTime(day.year, day.month, day.day, time.hour, time.minute));
+              },
+            )),
+            if (_endDate != null)
+              IconButton(
+                tooltip: 'Quitar fecha final',
+                onPressed: () => setState(() => _endDate = null),
+                icon: const Icon(Icons.close),
+              ),
+          ]),
+          const SizedBox(height: 16),
+        ],
+
+        // TIPO DE ACTIVIDAD
         DropdownButtonFormField<String>(
           initialValue: _type,
-
           isExpanded: true,
-
-          decoration: const InputDecoration(labelText: 'Tipo de actividad'),
-
-          items:
-              [
-                'Evento',
-                'Taller',
-                'Exposición',
-
-                if (widget.event == null || _type == 'Curso') 'Curso',
-              ].map((s) {
-                return DropdownMenuItem<String>(
-                  value: s,
-
-                  child: Text(s == 'Exposición' ? 'Foro' : s),
-                );
-              }).toList(),
-
-          onChanged: widget.event != null
+          decoration: const InputDecoration(
+            labelText: 'Tipo de actividad',
+          ),
+          items: [
+            if (!widget.isSubevent) 'Evento',
+            'Taller',
+            'Exposición',
+            if (widget.isSubevent ||
+                widget.event == null ||
+                _type == 'Curso')
+              'Curso',
+          ].map((s) {
+            return DropdownMenuItem<String>(
+              value: s,
+              child: Text(s == 'Exposición' ? 'Foro' : s),
+            );
+          }).toList(),
+          onChanged: widget.event != null && !widget.isSubevent
               ? null
               : (value) {
                   if (value == null) return;
-
-                  setState(() => _type = value);
+                  setState(() {
+                    if (_type == 'Curso' &&
+                        value != 'Curso' &&
+                        _place.text == _online) {
+                      _place.clear();
+                    }
+                    _type = value;
+                    if ((_type == 'Evento' || _type == 'Curso') && _state == 'Reclutando') {
+                      _state = 'Borrador';
+                    }
+                  });
                 },
         ),
 
         const SizedBox(height: 16),
 
         // LUGAR O MODALIDAD
-        if (_type == 'Curso')
+        if (_type == 'Evento')
+          const SizedBox.shrink()
+        else if (_type == 'Curso')
           const InputDecorator(
-            decoration: InputDecoration(labelText: 'Lugar o modalidad'),
-
+            decoration: InputDecoration(
+              labelText: 'Lugar o modalidad',
+            ),
             child: Text(_online),
           )
         else
           DropdownButtonFormField<String>(
             key: ValueKey((_places.length, _type)),
-
             initialValue: _place.text.isEmpty ? null : _place.text,
-
             isExpanded: true,
-
-            decoration: const InputDecoration(labelText: 'Lugar o modalidad'),
-
-            items:
-                <String>{
-                  ..._places
-                      .map(_normalizePlace)
-                      .where((place) => place.isNotEmpty),
-
-                  if (_place.text.isNotEmpty) _place.text,
-                }.map((place) {
-                  return DropdownMenuItem<String>(
-                    value: place,
-
-                    child: Text(place),
-                  );
-                }).toList(),
-
-            onChanged: _loading ? null : (value) => _place.text = value ?? '',
-
+            decoration: const InputDecoration(
+              labelText: 'Lugar o modalidad',
+            ),
+            items: <String>{
+              ..._places.map(_normalizePlace).where(
+                (place) => place.isNotEmpty &&
+                    (!widget.isSubevent ||
+                        place.toLowerCase() != 'laboratorio de ejemplo'),
+              ),
+              if (_place.text.isNotEmpty) _place.text,
+            }.map((place) {
+              return DropdownMenuItem<String>(
+                value: place,
+                child: Text(place),
+              );
+            }).toList(),
+            onChanged: _loading
+                ? null
+                : (value) => _place.text = value ?? '',
             validator: requiredText,
           ),
 
@@ -2445,11 +2733,12 @@ class _EventEditorState extends State<EventEditor> {
 
         // ESTADO
         DropdownButtonFormField<String>(
+          key: ValueKey(_type),
           initialValue: _state,
 
           decoration: const InputDecoration(labelText: 'Estado'),
 
-          items: ['Borrador', 'Reclutando', 'Publicado', 'Finalizado'].map((s) {
+          items: ['Borrador', if (_type != 'Evento' && _type != 'Curso') 'Reclutando', 'Publicado', 'Finalizado'].map((s) {
             return DropdownMenuItem<String>(value: s, child: Text(s));
           }).toList(),
 
@@ -2479,10 +2768,10 @@ class _EventEditorState extends State<EventEditor> {
         TextField(
           controller: _search,
 
-          onChanged: (_) => setState(() {}),
+          onChanged: (_) => _load(),
 
           decoration: const InputDecoration(
-            hintText: 'Buscar por nombre o ID',
+            hintText: 'Buscar por nombre, correo o ID',
             prefixIcon: Icon(Icons.search),
           ),
         ),
@@ -2507,7 +2796,7 @@ class _EventEditorState extends State<EventEditor> {
           ],
         ),
 
-        muted('${_selected.length} encargados seleccionados'),
+        muted('${_selected.length} encargado seleccionado'),
 
         const SizedBox(height: 8),
 
@@ -2542,9 +2831,12 @@ class _EventEditorState extends State<EventEditor> {
 
                         onTap: () {
                           setState(() {
-                            _selected.add(i);
+                            _selected
+                              ..clear()
+                              ..add(i);
                             _search.clear();
                           });
+                          _load();
                         },
                       );
                     },
@@ -2615,8 +2907,9 @@ class _EventEditorState extends State<EventEditor> {
                         validator: (v) {
                           final n = int.tryParse(v ?? '');
 
-                          final count =
-                              (widget.event?['inscritos'] as int?) ?? 0;
+                          final count = int.tryParse(
+                            '${widget.event?['inscritos'] ?? 0}',
+                          ) ?? 0;
 
                           return n == null || n < 1 || n > 100000
                               ? 'De 1 a 100000'
@@ -2660,72 +2953,91 @@ class _EventEditorState extends State<EventEditor> {
         const SizedBox(height: 18),
 
         // PUNTOS DE EXPERIENCIA
-        panel(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
 
-            children: [
-              const Row(
-                children: [
-                  Icon(Icons.bolt_rounded, color: portalOrange),
+        if (!widget.isSubevent && _type != 'Evento')
+          panel(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
 
-                  SizedBox(width: 8),
-
-                  Expanded(
-                    child: Text(
-                      'Puntos de experiencia (XP)',
-
-                      style: TextStyle(fontWeight: FontWeight.w700),
+              children: [
+                const Row(
+                  children: [
+                    Icon(
+                      Icons.bolt_rounded,
+                      color: portalOrange,
                     ),
-                  ),
-                ],
-              ),
 
-              const SizedBox(height: 8),
+                    SizedBox(width: 8),
 
-              muted('Define los puntos de experiencia del $_typeLabel.'),
-
-              const SizedBox(height: 14),
-
-              TextFormField(
-                controller: _xp,
-
-                keyboardType: TextInputType.number,
-
-                decoration: InputDecoration(
-                  labelText: 'Valor del $_typeLabel',
-
-                  prefixIcon: const Icon(Icons.star_outline),
-
-                  suffixText: 'XP',
+                    Expanded(
+                      child: Text(
+                        'Puntos de experiencia (XP)',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
 
-                validator: (value) {
-                  final xp = int.tryParse(value?.trim() ?? '');
+                const SizedBox(height: 8),
 
-                  if (xp == null || xp < 1) {
-                    return 'Ingresa una cantidad de XP válida.';
-                  }
+                muted(
+                  'Define los puntos de experiencia del $_typeLabel.',
+                ),
 
-                  return null;
-                },
-              ),
-            ],
+                const SizedBox(height: 14),
+
+                TextFormField(
+                  controller: _xp,
+
+                  keyboardType: TextInputType.number,
+
+                  decoration: InputDecoration(
+                    labelText: 'Valor del $_typeLabel',
+
+                    prefixIcon: const Icon(
+                      Icons.star_outline,
+                    ),
+
+                    suffixText: 'XP',
+                  ),
+
+                  validator: (value) {
+                    final xp = int.tryParse(
+                      value?.trim() ?? '',
+                    );
+
+                    if (xp == null || xp < 1) {
+                      return 'Ingresa una cantidad de XP válida.';
+                    }
+
+                    return null;
+                  },
+                ),
+              ],
+            ),
           ),
-        ),
       ],
     );
 
     // VENTANA PRINCIPAL
 
     return PortalScaffold(
-      title: widget.event == null ? 'Crear $_typeLabel' : 'Editar $_typeLabel',
+      showDataNotice: false,
+      title: widget.isSubevent
+          ? (widget.event == null
+              ? 'Añadir subevento'
+              : 'Editar subevento')
+          : (widget.event == null
+              ? 'Crear $_typeLabel'
+              : 'Editar $_typeLabel'),
 
       child: Form(
         key: _key,
 
         child: AbsorbPointer(
-          absorbing: _saving,
+          absorbing: _saving || (widget.event?['id'] != null && widget.event?['estado'] == 'Finalizado'),
 
           child: Column(
             children: [
@@ -2736,7 +3048,7 @@ class _EventEditorState extends State<EventEditor> {
                   builder: (ctx, c) {
                     if (c.maxWidth < 750) {
                       return Column(
-                        children: [info, const SizedBox(height: 28), people],
+                        children: [info, if (_type != 'Evento') ...[const SizedBox(height: 28), people]],
                       );
                     }
 
@@ -2746,9 +3058,10 @@ class _EventEditorState extends State<EventEditor> {
                       children: [
                         Expanded(child: info),
 
-                        const SizedBox(width: 28),
-
-                        Expanded(child: people),
+                        if (_type != 'Evento') ...[
+                          const SizedBox(width: 28),
+                          Expanded(child: people),
+                        ],
                       ],
                     );
                   },
@@ -2758,7 +3071,7 @@ class _EventEditorState extends State<EventEditor> {
               const SizedBox(height: 20),
 
               // NUEVA SECCIÓN DE SUBEVENTOS
-              if (_type == 'Evento')
+              if (!widget.isSubevent && _type == 'Evento')
                 panel(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2777,7 +3090,8 @@ class _EventEditorState extends State<EventEditor> {
 
                       muted(
                         'Añade y administra los talleres, '
-                        'cursos y foros del evento principal.',
+                        'cursos y foros del evento principal.' +
+                        (widget.event == null ? '' : ' Los cambios de los subeventos se guardan inmediatamente.'),
                       ),
 
                       const SizedBox(height: 16),
@@ -2810,7 +3124,7 @@ class _EventEditorState extends State<EventEditor> {
               const SizedBox(height: 20),
 
               // CONTENIDO DEL CURSO
-              if (_type == 'Curso')
+              if (!widget.isSubevent && _type == 'Curso')
                 panel(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2902,33 +3216,52 @@ class _EventEditorState extends State<EventEditor> {
               const SizedBox(height: 16),
 
               // BOTONES INFERIORES
-              Wrap(
-                spacing: 12,
-                runSpacing: 12,
+            Wrap(
+              spacing: 12,
+              runSpacing: 12,
 
-                children: [
-                  if (widget.event != null)
-                    OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.red,
+              children: [
+                if (widget.isSubevent)
+                  OutlinedButton(
+                    onPressed: _saving
+                        ? null
+                        : () => Navigator.pop(context),
 
-                        side: const BorderSide(color: Colors.red),
+                    child: const Text('Cancelar'),
+                  ),
+
+                if (!widget.isSubevent && widget.event != null)
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.red,
+
+                      side: const BorderSide(
+                        color: Colors.red,
                       ),
-
-                      onPressed: _saving ? null : _confirmDelete,
-
-                      icon: const Icon(Icons.delete_outline),
-
-                      label: const Text('Eliminar'),
                     ),
 
-                  FilledButton(
-                    onPressed: _saving ? null : _save,
+                    onPressed: _saving
+                        ? null
+                        : _confirmDelete,
 
-                    child: Text(_saving ? 'Guardando…' : 'Guardar $_typeLabel'),
+                    icon: const Icon(Icons.delete_outline),
+
+                    label: const Text('Eliminar'),
                   ),
-                ],
-              ),
+
+                FilledButton(
+                  onPressed: _saving || (widget.event?['id'] != null && widget.event?['estado'] == 'Finalizado') ? null : _save,
+
+                  child: Text(
+                    _saving
+                        ? 'Guardando…'
+                        : widget.isSubevent
+                            ? 'Guardar subevento'
+                            : 'Guardar $_typeLabel',
+                  ),
+                ),
+              ],
+            ),
             ],
           ),
         ),
@@ -2936,3 +3269,6 @@ class _EventEditorState extends State<EventEditor> {
     );
   }
 }
+
+
+

@@ -1,25 +1,50 @@
 from rest_framework import serializers
 
+# --- Traductores entre Frontend (minúsculas) y PostgreSQL (ENUM exactos) ---
+
+MAPA_TIPO_DB = {
+    'curso': 'Curso',
+    'taller': 'Taller',
+    'foro': 'Exposicion',
+    'exposicion': 'Exposicion',
+}
+
+MAPA_ESTADO_ACTIVIDAD_DB = {
+    'borrador': 'borrador',
+    'reclutando': 'reclutando',
+    'publicado': 'publicada',
+    'publicada': 'publicada',
+    'en_curso': 'en_curso',
+    'finalizado': 'finalizada',
+    'finalizada': 'finalizada',
+    'cancelado': 'cancelada',
+    'cancelada': 'cancelada',
+}
+
 def normalizar_tipo_actividad(valor):
     if not isinstance(valor, str):
         return valor
     limpio = valor.strip().lower().replace('ó', 'o')
-    if limpio == 'foro':
-        return 'exposicion'
-    return limpio
+    return MAPA_TIPO_DB.get(limpio, valor.strip())
+
+def normalizar_estado_actividad(valor):
+    if not isinstance(valor, str):
+        return valor
+    limpio = valor.strip().lower()
+    return MAPA_ESTADO_ACTIVIDAD_DB.get(limpio, limpio)
 
 class SubeventoSerializer(serializers.Serializer):
     """Misma estructura que una actividad general para crear subeventos junto al Macro Evento."""
     titulo = serializers.CharField(max_length=160, required=True)
     descripcion = serializers.CharField(required=False, allow_blank=True, default='')
-    tipo = serializers.ChoiceField(choices=['curso', 'exposicion', 'taller'], default='taller')
+    tipo = serializers.ChoiceField(choices=['Curso', 'Exposicion', 'Taller'], default='Taller')
     estado = serializers.ChoiceField(
-        choices=['borrador', 'reclutando', 'publicado', 'finalizado'],
+        choices=['borrador', 'reclutando', 'publicada', 'en_curso', 'finalizada', 'cancelada'],
         required=False
     )
     fecha_inicio = serializers.DateTimeField(required=False, allow_null=True)
     fecha_fin = serializers.DateTimeField(required=False, allow_null=True)
-    lugar = serializers.CharField(max_length=200, required=False, allow_blank=True, allow_null=True)
+    lugar = serializers.CharField(max_length=180, required=False, allow_blank=True, allow_null=True)
     latitud_actividad = serializers.FloatField(required=False, allow_null=True)
     longitud_actividad = serializers.FloatField(required=False, allow_null=True)
     radio_geocerca_m = serializers.IntegerField(required=False, min_value=5, max_value=1000, default=50)
@@ -32,23 +57,23 @@ class SubeventoSerializer(serializers.Serializer):
         mutable = data.copy() if hasattr(data, 'copy') else dict(data)
         if 'tipo' in mutable:
             mutable['tipo'] = normalizar_tipo_actividad(mutable['tipo'])
-        if 'estado' in mutable and isinstance(mutable['estado'], str):
-            mutable['estado'] = mutable['estado'].strip().lower()
+        if 'estado' in mutable:
+            mutable['estado'] = normalizar_estado_actividad(mutable['estado'])
         return super().to_internal_value(mutable)
 
     def validate(self, attrs):
-        if attrs.get('tipo') == 'curso' and attrs.get('estado') == 'reclutando':
+        if attrs.get('tipo') == 'Curso' and attrs.get('estado') == 'reclutando':
             raise serializers.ValidationError({
                 "estado": "Los cursos no pueden tener estado 'reclutando'."
             })
         return attrs
 
 class SuperAdminMacroEventoSerializer(serializers.Serializer):
-    """Valida creación y edición de un Evento (sin estado 'reclutando')."""
+    """Valida creación y edición de un Macro Evento (sin estado 'reclutando')."""
     titulo = serializers.CharField(max_length=160, required=True)
     descripcion = serializers.CharField(required=False, allow_blank=True, default='')
     estado = serializers.ChoiceField(
-        choices=['borrador', 'publicado', 'finalizado'],
+        choices=['borrador', 'publicado', 'finalizado', 'archivado'],
         default='borrador'
     )
     fecha_inicio = serializers.DateTimeField(required=False, allow_null=True)
@@ -62,28 +87,27 @@ class SuperAdminMacroEventoSerializer(serializers.Serializer):
         return super().to_internal_value(mutable)
 
 class SuperAdminActividadSerializer(serializers.Serializer):
-    """Valida creación y edición de los bloques de las Actividades (Cursos, Talleres, Foros y Subeventos)."""
+    """Valida creación y edición de Cursos, Talleres, Foros y Subeventos."""
     macro_evento_id = serializers.UUIDField(required=False, allow_null=True)
     titulo = serializers.CharField(max_length=160, required=True)
     descripcion = serializers.CharField(required=False, allow_blank=True, default='')
-    tipo = serializers.ChoiceField(choices=['curso', 'exposicion', 'taller'], required=True)
+    tipo = serializers.ChoiceField(choices=['Curso', 'Exposicion', 'Taller'], required=True)
     estado = serializers.ChoiceField(
-        choices=['borrador', 'reclutando', 'publicado', 'finalizado'],
+        choices=['borrador', 'reclutando', 'publicada', 'en_curso', 'finalizada', 'cancelada'],
         default='borrador'
     )
-
     cupo_ilimitado = serializers.BooleanField(required=False, default=False)
     cupo_maximo = serializers.IntegerField(required=False, allow_null=True, min_value=1)
     fecha_inicio = serializers.DateTimeField(required=False, allow_null=True)
     fecha_fin = serializers.DateTimeField(required=False, allow_null=True)
-    lugar = serializers.CharField(max_length=200, required=False, allow_blank=True, allow_null=True)
+    lugar = serializers.CharField(max_length=180, required=False, allow_blank=True, allow_null=True)
     latitud_actividad = serializers.FloatField(required=False, allow_null=True)
     longitud_actividad = serializers.FloatField(required=False, allow_null=True)
     radio_geocerca_m = serializers.IntegerField(required=False, min_value=5, max_value=1000, default=50)
     # Solo profesores pueden asignarse como Encargados desde esta interfaz
     instructor_id = serializers.IntegerField(required=False, allow_null=True)
     puntos_xp = serializers.IntegerField(required=False, min_value=1, default=10)
-    pin_asistencia = serializers.CharField(max_length=20, required=False, allow_blank=True, allow_null=True)
+    pin_asistencia = serializers.CharField(max_length=6, required=False, allow_blank=True, allow_null=True)
     contenido_bloques = serializers.ListField(
         child=serializers.DictField(), required=False, default=list
     )
@@ -92,13 +116,51 @@ class SuperAdminActividadSerializer(serializers.Serializer):
         mutable = data.copy() if hasattr(data, 'copy') else dict(data)
         if 'tipo' in mutable:
             mutable['tipo'] = normalizar_tipo_actividad(mutable['tipo'])
-        if 'estado' in mutable and isinstance(mutable['estado'], str):
-            mutable['estado'] = mutable['estado'].strip().lower()
+        if 'estado' in mutable:
+            mutable['estado'] = normalizar_estado_actividad(mutable['estado'])
         return super().to_internal_value(mutable)
 
     def validate(self, attrs):
-        if attrs.get('tipo') == 'curso' and attrs.get('estado') == 'reclutando':
+        if attrs.get('tipo') == 'Curso' and attrs.get('estado') == 'reclutando':
             raise serializers.ValidationError({
                 "estado": "Los cursos no pueden tener estado 'reclutando'."
             })
         return attrs
+
+# Serializadores de solicitudes de expositor
+class CrearSolicitudExpositorSerializer(serializers.Serializer):
+    """Valida la postulación de un Alumno o Externo a un Taller o Foro."""
+    tema_propuesto = serializers.CharField(max_length=100, required=True, allow_blank=False)
+    objetivo_platica = serializers.CharField(required=True, allow_blank=False)
+    experiencia = serializers.CharField(required=False, allow_blank=True, default='')
+
+    def validate_tema_propuesto(self, value):
+        limpio = value.strip()
+        if not limpio:
+            raise serializers.ValidationError("El tema propuesto no puede estar vacío.")
+        return limpio
+
+    def validate_objetivo_platica(self, value):
+        limpio = value.strip()
+        if not limpio:
+            raise serializers.ValidationError("El objetivo de la plática no puede estar vacío.")
+        return limpio
+
+    def validate_experiencia(self, value):
+        return (value or '').strip()
+
+class RevisarSolicitudExpositorSerializer(serializers.Serializer):
+    """Acepta {'accion': 'aprobar'|'rechazar'} o {'estado': 'aprobada'|'rechazada'}."""
+    accion = serializers.ChoiceField(choices=['aprobar', 'rechazar'], required=True)
+
+    def to_internal_value(self, data):
+        mutable = data.copy() if hasattr(data, 'copy') else dict(data)
+        if 'accion' not in mutable and 'estado' in mutable:
+            est = str(mutable['estado']).strip().lower()
+            if est == 'aprobada':
+                mutable['accion'] = 'aprobar'
+            elif est == 'rechazada':
+                mutable['accion'] = 'rechazar'
+        elif 'accion' in mutable and isinstance(mutable['accion'], str):
+            mutable['accion'] = mutable['accion'].strip().lower()
+        return super().to_internal_value(mutable)

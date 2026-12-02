@@ -7,6 +7,8 @@ import '../widgets/unix_account_bar.dart';
 import 'package:flutter/material.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../widgets/unix_role_selector.dart';
+import '../../main.dart' show AccessScreen, pantallaParaRol;
 
 import '../../main.dart' show AccessScreen;
 import 'admin_store.dart';
@@ -74,6 +76,7 @@ class _AdminPageState extends State<_AdminShell> {
   String _nombreReal = '';
   String _idReal = '';
   String? _profileError;
+  String _rolOriginal = ''; 
   static const _perfilUrl = '$backendUrl/api/auth/perfil/me/';
 
   static const labels = [
@@ -416,10 +419,20 @@ class _AdminPageState extends State<_AdminShell> {
       if (data is! Map) throw Exception('Respuesta de perfil inesperada.');
       if (!mounted || loggingOut) return;
       setState(() {
-        final nombre = data['nombre_completo']?.toString().trim() ?? '';
+        final nombre =
+            data['nombre_completo']?.toString().trim() ?? '';
+
         if (nombre.isNotEmpty) _nombreReal = nombre;
-        // La matrícula/ID del perfil es distinta del ID numérico interno.
-        _idReal = data['numero_control']?.toString().trim() ?? '';
+
+        _idReal =
+            data['numero_control']?.toString().trim() ?? '';
+
+        // OBTENER EL ROL ORIGINAL
+        _rolOriginal = (data['rol'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
+
         _profileError = null;
       });
     } catch (error) {
@@ -526,11 +539,51 @@ class _AdminPageState extends State<_AdminShell> {
     ),
   );
 
+
+  Future<void> _cambiarRolAdmin() async {
+    if (!['alumno', 'instructor'].contains(_rolOriginal)) {
+      return;
+    }
+
+    final destino = await showUnixRoleSelector(
+      context,
+      currentRole: 'superadmin',
+      originalRole: _rolOriginal,
+    );
+
+    if (!mounted || destino != _rolOriginal) return;
+
+    final pantalla = pantallaParaRol(_rolOriginal);
+
+    if (pantalla == null) return;
+
+    final navigator = Navigator.of(context);
+
+    if (ModalRoute.of(context)?.settings.name ==
+            'vista_superadmin_desde_rol' &&
+        navigator.canPop()) {
+      navigator.pop();
+    } else {
+      navigator.pushAndRemoveUntil(
+        MaterialPageRoute(
+          builder: (_) => pantalla,
+        ),
+        (route) => false,
+      );
+    }
+  }
+
   Widget profileMenu() {
     return PopupMenuButton<int>(
       enabled: !loggingOut,
+
       tooltip: 'Opciones de cuenta',
-      icon: Icon(Icons.keyboard_arrow_down_rounded, color: AdminStyle.muted),
+
+      icon: Icon(
+        Icons.keyboard_arrow_down_rounded,
+        color: AdminStyle.muted,
+      ),
+
       onSelected: (value) async {
         if (value == 0) {
           navigate(4);
@@ -538,23 +591,48 @@ class _AdminPageState extends State<_AdminShell> {
           await _loadHeaderProfile();
         } else if (value == 1) {
           await logout();
+        } else if (value == 3) {
+          await _cambiarRolAdmin();
         }
       },
+
       itemBuilder: (_) => [
+        if (['alumno', 'instructor']
+            .contains(_rolOriginal))
+          PopupMenuItem<int>(
+            value: 3,
+            child: unixRoleMenuLabel(),
+          ),
+
         PopupMenuItem<int>(
           value: 2,
           enabled: !_loadingProfile,
-          child: Text('Actualizar datos'),
+          child: const Text('Actualizar datos'),
         ),
-        PopupMenuItem<int>(value: 0, child: Text('Mi perfil')),
+
+        const PopupMenuItem<int>(
+          value: 0,
+          child: Text('Mi perfil'),
+        ),
+
         PopupMenuItem<int>(
           value: 1,
           enabled: !loggingOut,
+
           child: Row(
             children: [
-              Icon(Icons.logout_rounded, size: 19),
-              SizedBox(width: 10),
-              Text(loggingOut ? 'Cerrando sesión…' : 'Cerrar sesión'),
+              const Icon(
+                Icons.logout_rounded,
+                size: 19,
+              ),
+
+              const SizedBox(width: 10),
+
+              Text(
+                loggingOut
+                    ? 'Cerrando sesión…'
+                    : 'Cerrar sesión',
+              ),
             ],
           ),
         ),

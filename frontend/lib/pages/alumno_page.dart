@@ -5,18 +5,18 @@ import '../theme/unix_role_brand.dart';
 import '../theme/unix_theme.dart';
 import 'dart:convert';
 import 'alumno/alumno_cursos_page.dart';
+import 'widgets/unix_role_selector.dart';
+import 'alumno/alumno_comunidad_page.dart';
+import 'alumno/alumno_perfil_page.dart';
+import 'alumno/alumno_vinculo_profesor.dart';
+import 'widgets/unix_notifications.dart';
 
 import 'package:flutter/material.dart';
 import 'package:blobatar/flutter.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
-
-import 'alumno/alumno_comunidad_page.dart';
-import 'alumno/alumno_perfil_page.dart';
-import 'alumno/alumno_vinculo_profesor.dart';
-import '../main.dart';
-import 'widgets/unix_notifications.dart';
+import '../main.dart' show AccessScreen, pantallaParaRol;
 
 class AlumnoPage extends StatefulWidget {
   const AlumnoPage({super.key});
@@ -489,22 +489,44 @@ class _AlumnoPageState extends State<AlumnoPage> {
             break;
 
           case 'cambiar_rol':
+            final destino = await showUnixRoleSelector(
+              context,
+              currentRole: 'alumno',
+              originalRole: 'alumno',
+            );
+
+            if (destino != 'superadmin' ||
+                !mounted ||
+                _loadingProfile) {
+              break;
+            }
+
             await _loadProfile();
 
-            if (!mounted || !_esSuperAdmin || _loadingProfile) {
+            if (!mounted ||
+                !_esSuperAdmin ||
+                _loggingOut) {
               break;
             }
 
             final pantalla = pantallaParaRol('superadmin');
 
             if (pantalla != null) {
-              Navigator.of(
-                context,
-              ).push(MaterialPageRoute(builder: (_) => pantalla));
-            }
+  await Navigator.of(context).push(
+    MaterialPageRoute(
+      settings: const RouteSettings(
+        name: 'vista_superadmin_desde_rol',
+      ),
+      builder: (_) => pantalla,
+    ),
+  );
+
+  if (mounted) {
+    await _loadProfile();
+  }
+}
 
             break;
-
           case 'logout':
             await _logout();
             break;
@@ -514,24 +536,7 @@ class _AlumnoPageState extends State<AlumnoPage> {
         if (_esSuperAdmin && !_loadingProfile)
           PopupMenuItem<String>(
             value: 'cambiar_rol',
-            child: Row(
-              children: [
-                const Icon(
-                  Icons.admin_panel_settings_outlined,
-                  color: Colors.orange,
-                  size: 22,
-                ),
-                const SizedBox(width: 10),
-                const Expanded(child: Text('Super Admin')),
-                IgnorePointer(
-                  child: Switch(
-                    value: false,
-                    activeColor: Colors.orange,
-                    onChanged: (_) {},
-                  ),
-                ),
-              ],
-            ),
+            child: unixRoleMenuLabel(),
           ),
         PopupMenuItem<String>(
           value: 'profile',
