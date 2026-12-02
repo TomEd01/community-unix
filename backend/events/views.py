@@ -23,6 +23,8 @@ from .serializers import (
 from .niveles import (
     evaluar_elegibilidad_actividad,
     obtener_info_dificultad,
+    evaluar_elegibilidad_macro_evento,
+    obtener_resumen_nivel_usuario
 )
 
 CONTENEDOR_GENERAL_TITULO = "Actividades Generales UNIX"
@@ -165,7 +167,7 @@ def obtener_contenedor_por_defecto(usuario_admin):
     return contenedor
 
 def serializar_actividad(act, usuario=None, incluir_pin=False, resumen_nivel=None):
-    """Serializa la actividad y, opcionalmente, añade datos para el usuario y la gestión administrativa."""
+    """Serializo la actividad y, si corresponde, incluyo datos del usuario o de la gestión administrativa."""
     inscritos = getattr(act, 'inscritos_actuales', None)
     if inscritos is None:
         inscritos = act.asistencias.count()
@@ -200,7 +202,7 @@ def serializar_actividad(act, usuario=None, incluir_pin=False, resumen_nivel=Non
     tipo_front = tipo_para_frontend(act.tipo)
     estado_front = estado_actividad_para_frontend(act.estado)
     es_subevento = bool(act.macro_evento and act.macro_evento.titulo != CONTENEDOR_GENERAL_TITULO)
-    # Expone la dificultad y el XP mínimo requerido para que el cliente pueda informar al usuario.
+    # Incluyo la dificultad y el XP mínimo que requiere la actividad.
     info_dificultad = obtener_info_dificultad(getattr(act, 'dificultad', 'basico'))
 
     total_aprobados = len(expositores_data)
@@ -251,7 +253,7 @@ def serializar_actividad(act, usuario=None, incluir_pin=False, resumen_nivel=Non
         data["pin_asistencia"] = act.pin_asistencia
 
     if usuario is not None:
-        # Añade permisos y elegibilidad personalizados para el usuario autenticado.
+        # Agrego permisos y opciones de inscripción específicos del usuario autenticado.
         rol_usuario = (usuario.rol or '').capitalize()
         es_encargado = puede_gestionar_actividad(usuario, act)
         es_expositor_aprobado = any(e["usuario_id"] == usuario.id for e in expositores_data)
@@ -266,11 +268,11 @@ def serializar_actividad(act, usuario=None, incluir_pin=False, resumen_nivel=Non
             and cupos_exp_disponibles > 0
             and not es_expositor_aprobado
         )
-        # Los instructores pueden participar en cursos/foros, pero sin generar XP ni créditos
+        # Indico que solo los alumnos generan XP; los instructores pueden participar sin obtenerlo.
         data["genera_xp"] = rol_usuario == 'Alumno'
 
         ya_inscrito = act.asistencias.filter(usuario_id=usuario.id).exists()
-        # Centraliza las reglas de inscripción, incluido el requisito de XP según el nivel.
+        # Delego en niveles.py la decisión de inscripción, incluido el requisito de XP.
         puede_inscribirse, motivo_bloqueo = evaluar_elegibilidad_actividad(
             act,
             usuario,
@@ -287,23 +289,54 @@ def serializar_actividad(act, usuario=None, incluir_pin=False, resumen_nivel=Non
 
     return data
 
-def serializar_macro_evento(ev):
-    subeventos = [serializar_actividad(act) for act in ev.actividades.all()]
+def serializar_macro_evento(ev, subeventos_filtrados=None, usuario=None, incluir_pin=False, resumen_nivel=None):
+    """Serializo el macroevento y sus subeventos, incluyendo la elegibilidad si recibo un usuario."""
+    # Reutilizo los subeventos precargados cuando la vista ya los consultó con filtros.
+    lista_acts = subeventos_filtrados if subeventos_filtrados is not None else ev.actividades.all()
+    nivel_usr = resumen_nivel
+    if usuario is not None and nivel_usr is None:
+        # Calculo el nivel una sola vez y lo comparto al serializar todos los subeventos.
+        nivel_usr = obtener_resumen_nivel_usuario(usuario)
+
+    subeventos = [
+        serializar_actividad(act, usuario=usuario, incluir_pin=incluir_pin, resumen_nivel=nivel_usr)
+        for act in lista_acts
+    ]
     total_inscritos = getattr(ev, 'total_inscritos', None)
     if total_inscritos is None:
         total_inscritos = ev.inscritos.count()
 
-    return {
+    xp_total_evento = sum((act.puntos_xp or 0) for act in lista_acts)
+    info_dificultad = obtener_info_dificultad(getattr(ev, 'dificultad', 'basico'))
+
+    data = {
         "macro_evento_id": str(ev.id),
         "titulo": ev.titulo,
         "descripcion": ev.descripcion,
         "estado": ev.estado,
+        "dificultad": info_dificultad["dificultad"],
+        "dificultad_etiqueta": info_dificultad["dificultad_etiqueta"],
+        "xp_minimo_requerido": info_dificultad["xp_minimo_requerido"],
+        "solo_lectura": ev.estado in ['finalizado', 'archivado'],
         "fecha_inicio": ev.fecha_inicio,
         "fecha_fin": ev.fecha_fin,
+        "xp_total_estimado": xp_total_evento,
         "total_inscritos": total_inscritos,
         "total_subeventos": len(subeventos),
         "subeventos": subeventos,
     }
+
+    if usuario is not None:
+        # Evalúo el acceso al macroevento con el mismo resumen de nivel que usé para sus subeventos.
+        ya_inscrito = ev.inscritos.filter(usuario_id=usuario.id).exists()
+        puede_inscribirse, motivo_bloqueo = evaluar_elegibilidad_macro_evento(
+            ev, usuario, resumen_nivel=nivel_usr, ya_inscrito=ya_inscrito
+        )
+        data["ya_inscrito"] = ya_inscrito
+        data["puede_inscribirse"] = puede_inscribirse
+        data["motivo_bloqueo"] = motivo_bloqueo
+
+    return data
 
 # Verifica si el usuario corresponde al instructor encargado de la actividad.
 def es_instructor_encargado(user, actividad):

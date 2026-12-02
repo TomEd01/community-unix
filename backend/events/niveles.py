@@ -11,7 +11,7 @@ DIFICULTADES_CONFIG = {
 
 
 def obtener_info_dificultad(codigo):
-    """Devuelve la dificultad normalizada, su etiqueta y el XP mínimo requerido."""
+    """Normalizo la dificultad y devuelvo su etiqueta y el XP mínimo requerido."""
     limpio = (codigo or 'basico').strip().lower()
     cfg = DIFICULTADES_CONFIG.get(limpio, DIFICULTADES_CONFIG['basico'])
     return {
@@ -23,9 +23,9 @@ def obtener_info_dificultad(codigo):
 
 def obtener_resumen_nivel_usuario(usuario):
     """
-    Calcula el nivel dinámicamente desde public.historial_xp:
-    - Instructor / Externo: bypass automático (sin barra de XP).
-    - Alumno: 0-486 Básico | 487-1200 Intermedio | 1201+ Avanzado.
+    Calculo el nivel dinámicamente desde public.historial_xp.
+    - A instructores y externos les asigno bypass sin mostrar la barra de XP.
+    - A alumnos les aplico estos rangos: 0-486 Básico, 487-1200 Intermedio y 1201+ Avanzado.
     """
     rol = (usuario.rol or '').capitalize()
 
@@ -62,7 +62,7 @@ def obtener_resumen_nivel_usuario(usuario):
 
 
 def evaluar_elegibilidad_actividad(actividad, usuario, inscritos_actuales, resumen_nivel=None, ya_inscrito=False):
-    """Devuelve (puede_inscribirse, motivo_bloqueo) para asistir a una actividad."""
+    """Evalúo si el usuario puede inscribirse y devuelvo el motivo si debo bloquearlo."""
     if ya_inscrito:
         return False, "Ya estás inscrito en esta actividad."
 
@@ -91,6 +91,34 @@ def evaluar_elegibilidad_actividad(actividad, usuario, inscritos_actuales, resum
             False,
             f"Necesitas al menos {info_dif['xp_minimo_requerido']} XP "
             f"(nivel {info_dif['dificultad_etiqueta']}) para inscribirte a esta actividad."
+        )
+
+    return True, None
+
+
+def evaluar_elegibilidad_macro_evento(evento, usuario, resumen_nivel=None, ya_inscrito=False):
+    """Evalúo si el usuario puede inscribirse al macroevento y devuelvo el motivo si debo bloquearlo."""
+    if ya_inscrito:
+        return False, "Ya estás inscrito en este evento."
+
+    if evento.estado == 'borrador':
+        return False, "Este evento aún está en borrador y no admite inscripciones."
+    if evento.estado in ('finalizado', 'archivado'):
+        return False, "Este evento ya finalizó."
+    if evento.estado != 'publicado':
+        return False, "Este evento no admite inscripciones en este momento."
+
+    if evento.fecha_fin and timezone.now() > evento.fecha_fin:
+        return False, "La fecha límite de este evento ya venció."
+
+    nivel = resumen_nivel or obtener_resumen_nivel_usuario(usuario)
+    info_dif = obtener_info_dificultad(getattr(evento, 'dificultad', 'basico'))
+
+    if not nivel['bypass_dificultad'] and nivel['xp_total'] < info_dif['xp_minimo_requerido']:
+        return (
+            False,
+            f"Necesitas al menos {info_dif['xp_minimo_requerido']} XP "
+            f"(nivel {info_dif['dificultad_etiqueta']}) para inscribirte a este evento."
         )
 
     return True, None
