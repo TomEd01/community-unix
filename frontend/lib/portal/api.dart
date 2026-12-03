@@ -225,65 +225,6 @@ class PortalApi {
     ) as Map);
   }
 
-  static Future<List<Map<String, dynamic>>> publicList(
-    String type, {bool assignedOnly = false}
-  ) async {
-    final macro = apiType(type) == 'evento';
-    final response = await adminRequest(
-      macro ? '/eventos/' : '/actividades/',
-      query: macro ? null : {
-        'tipo': apiType(type),
-        if (!assignedOnly) 'solo_individuales': 'true',
-        if (assignedOnly) 'mis_asignadas': 'true',
-      },
-    );
-    return records(response).map(adminRecord).toList();
-  }
-
-  static Future<Map<String, dynamic>> publicDetail(Object id, String type) async {
-    final path = apiType(type) == 'evento' ? '/eventos/$id/' : '/actividades/$id/';
-    return adminRecord(Map<String, dynamic>.from(await adminRequest(path) as Map));
-  }
-
-  static Future<String> originalRole() async {
-    final profile = await adminRequest('/api/auth/perfil/me/');
-    return (profile['rol'] ?? profile['Rol'] ?? '').toString().trim().toLowerCase();
-  }
-
-  static Future<void> applyForActivity(Object id, Map<String, dynamic> data) async {
-    await adminRequest('/actividades/$id/postularse/', method: 'POST', data: data);
-  }
-
-  static Future<List<Map<String, dynamic>>> myApplications({String? state}) async {
-    final response = await adminRequest('/mis-solicitudes/',
-      query: state == null ? null : {'estado': state},
-    );
-    if (response is List) return records(response);
-    if (response is Map) {
-      final items = response['solicitudes'] ?? response['results'];
-      if (items is List) return records(items);
-    }
-    throw Exception('Formato de solicitudes inesperado.');
-  }
-
-  static Future<Map<String, dynamic>> activityApplications(
-    Object id, {String? state, String query = ''}
-  ) async {
-    return Map<String, dynamic>.from(await adminRequest(
-      '/actividades/$id/solicitudes/',
-      query: {
-        if (state != null) 'estado': state,
-        if (query.trim().isNotEmpty) 'q': query.trim(),
-      },
-    ) as Map);
-  }
-
-  static Future<Map<String, dynamic>> reviewApplication(Object id, String action) async {
-    return Map<String, dynamic>.from(await adminRequest(
-      '/solicitudes/$id/revisar/', method: 'PATCH', data: {'accion': action},
-    ) as Map);
-  }
-
   static Map<String, dynamic> activityPayload(Map<String, dynamic> data) {
     final type = apiType(data['tipo']);
     final unlimited = data['cupo_ilimitado'] == true;
