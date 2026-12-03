@@ -19,6 +19,13 @@ from .serializers import (
     RevisarSolicitudExpositorSerializer,
     TIPOS_ACTIVIDAD_VALIDOS_DB,
     ESTADOS_ACTIVIDAD_VALIDOS_DB,
+    DIFICULTADES_VALIDAS
+)
+from .niveles import (
+    evaluar_elegibilidad_actividad,
+    obtener_info_dificultad,
+    evaluar_elegibilidad_macro_evento,
+    obtener_resumen_nivel_usuario
 )
 
 CONTENEDOR_GENERAL_TITULO = "Actividades Generales UNIX"
@@ -160,8 +167,8 @@ def obtener_contenedor_por_defecto(usuario_admin):
     )
     return contenedor
 
-def serializar_actividad(act):
-    """Formato único usado por las tarjetas, la vista Editar y la previsualización Ver."""
+def serializar_actividad(act, usuario=None, incluir_pin=False, resumen_nivel=None):
+    """Serializo la actividad y, si corresponde, incluyo datos del usuario o de la gestión administrativa."""
     inscritos = getattr(act, 'inscritos_actuales', None)
     if inscritos is None:
         inscritos = act.asistencias.count()
@@ -170,13 +177,39 @@ def serializar_actividad(act):
     if pendientes is None:
         pendientes = act.solicitudes_expositor.filter(estado='pendiente').count()
 
+    aprobados_qs = getattr(act, 'expositores_aprobados_list', None)
+    if aprobados_qs is None:
+        aprobados_qs = list(
+            act.solicitudes_expositor.filter(estado='aprobada').select_related(
+                'usuario__alumno', 'usuario__externo'
+            ).order_by('revisado_at')
+        )
+
+    expositores_data = [
+        {
+            "solicitud_id": str(sol.id),
+            "usuario_id": sol.usuario.id,
+            "nombre_completo": sol.usuario.nombre_completo,
+            "rol": sol.usuario.rol,
+            "numero_control": obtener_numero_control_usuario(sol.usuario),
+            "tema_propuesto": sol.tema_propuesto,
+        }
+        for sol in aprobados_qs
+    ]
+
     cupo_max = act.cupo_maximo
     disponibles = max(cupo_max - inscritos, 0) if cupo_max is not None else None
     porcentaje = min(round((inscritos / cupo_max) * 100), 100) if cupo_max else 0
     tipo_front = tipo_para_frontend(act.tipo)
+    estado_front = estado_actividad_para_frontend(act.estado)
     es_subevento = bool(act.macro_evento and act.macro_evento.titulo != CONTENEDOR_GENERAL_TITULO)
+    # Incluyo la dificultad y el XP mínimo que requiere la actividad.
+    info_dificultad = obtener_info_dificultad(getattr(act, 'dificultad', 'basico'))
 
-    return {
+    total_aprobados = len(expositores_data)
+    cupos_exp_disponibles = max(LIMITE_EXPOSITORES - total_aprobados, 0)
+
+    data = {
         "actividad_id": str(act.id),
         "macro_evento_id": str(act.macro_evento_id),
         "macro_evento_titulo": act.macro_evento.titulo if act.macro_evento else None,
@@ -184,7 +217,11 @@ def serializar_actividad(act):
         "titulo": act.titulo,
         "descripcion": act.descripcion,
         "tipo": tipo_front,
-        "estado": act.estado,
+        "estado": estado_front,
+        "dificultad": info_dificultad["dificultad"],
+        "dificultad_etiqueta": info_dificultad["dificultad_etiqueta"],
+        "xp_minimo_requerido": info_dificultad["xp_minimo_requerido"],
+        "solo_lectura": act.estado in ['finalizada', 'cancelada'],
         "lugar": act.lugar,
         "latitud_actividad": act.latitud_actividad,
         "longitud_actividad": act.longitud_actividad,
@@ -197,7 +234,6 @@ def serializar_actividad(act):
         "lugares_disponibles": disponibles,
         "porcentaje_ocupacion": porcentaje,
         "puntos_xp": act.puntos_xp,
-        "pin_asistencia": act.pin_asistencia,
         "contenido_bloques": act.contenido_bloques,
         "instructor": {
             "instructor_id": act.instructor.id,
@@ -206,33 +242,102 @@ def serializar_actividad(act):
             "numero_control": act.instructor.numero_control,
             "email": act.instructor.usuario.email,
         } if act.instructor else None,
-        "expositor": {
-            "expositor_id": act.expositor.id,
-            "usuario_id": act.expositor.usuario.id,
-            "nombre_completo": act.expositor.usuario.nombre_completo,
-            "numero_control": act.expositor.numero_control,
-        } if act.expositor else None,
+        "expositores": expositores_data,
+        "cupo_expositores_max": LIMITE_EXPOSITORES,
+        "expositores_aprobados": total_aprobados,
+        "cupos_expositores_disponibles": cupos_exp_disponibles,
         "solicitudes_pendientes": pendientes,
-        "permite_solicitudes": tipo_front in ["taller", "foro"],
+        "permite_solicitudes": tipo_front in ['taller', 'foro'],
     }
 
-def serializar_macro_evento(ev):
-    subeventos = [serializar_actividad(act) for act in ev.actividades.all()]
+    if incluir_pin:
+        data["pin_asistencia"] = act.pin_asistencia
+
+    if usuario is not None:
+        # Agrego permisos y opciones de inscripción específicos del usuario autenticado.
+        rol_usuario = (usuario.rol or '').capitalize()
+        es_encargado = puede_gestionar_actividad(usuario, act)
+        es_expositor_aprobado = any(e["usuario_id"] == usuario.id for e in expositores_data)
+
+        data["es_encargado"] = es_encargado
+        data["es_expositor_aprobado"] = es_expositor_aprobado
+        data["puede_gestionar_solicitudes"] = es_encargado and tipo_front in ['taller', 'foro']
+        data["puede_postularse"] = (
+            rol_usuario in ['Alumno', 'Externo']
+            and tipo_front in ['taller', 'foro']
+            and act.estado == 'reclutando'
+            and cupos_exp_disponibles > 0
+            and not es_expositor_aprobado
+        )
+        # Indico que solo los alumnos generan XP; los instructores pueden participar sin obtenerlo.
+        data["genera_xp"] = rol_usuario == 'Alumno'
+
+        ya_inscrito = act.asistencias.filter(usuario_id=usuario.id).exists()
+        # Delego en niveles.py la decisión de inscripción, incluido el requisito de XP.
+        puede_inscribirse, motivo_bloqueo = evaluar_elegibilidad_actividad(
+            act,
+            usuario,
+            inscritos_actuales=inscritos,
+            resumen_nivel=resumen_nivel,
+            ya_inscrito=ya_inscrito,
+        )
+        data["ya_inscrito"] = ya_inscrito
+        data["puede_inscribirse"] = puede_inscribirse
+        data["motivo_bloqueo"] = motivo_bloqueo
+
+        if es_encargado and not incluir_pin:
+            data["pin_asistencia"] = act.pin_asistencia
+
+    return data
+
+def serializar_macro_evento(ev, subeventos_filtrados=None, usuario=None, incluir_pin=False, resumen_nivel=None):
+    """Serializo el macroevento y sus subeventos, incluyendo la elegibilidad si recibo un usuario."""
+    # Reutilizo los subeventos precargados cuando la vista ya los consultó con filtros.
+    lista_acts = subeventos_filtrados if subeventos_filtrados is not None else ev.actividades.all()
+    nivel_usr = resumen_nivel
+    if usuario is not None and nivel_usr is None:
+        # Calculo el nivel una sola vez y lo comparto al serializar todos los subeventos.
+        nivel_usr = obtener_resumen_nivel_usuario(usuario)
+
+    subeventos = [
+        serializar_actividad(act, usuario=usuario, incluir_pin=incluir_pin, resumen_nivel=nivel_usr)
+        for act in lista_acts
+    ]
     total_inscritos = getattr(ev, 'total_inscritos', None)
     if total_inscritos is None:
         total_inscritos = ev.inscritos.count()
 
-    return {
+    xp_total_evento = sum((act.puntos_xp or 0) for act in lista_acts)
+    info_dificultad = obtener_info_dificultad(getattr(ev, 'dificultad', 'basico'))
+
+    data = {
         "macro_evento_id": str(ev.id),
         "titulo": ev.titulo,
         "descripcion": ev.descripcion,
         "estado": ev.estado,
+        "dificultad": info_dificultad["dificultad"],
+        "dificultad_etiqueta": info_dificultad["dificultad_etiqueta"],
+        "xp_minimo_requerido": info_dificultad["xp_minimo_requerido"],
+        "solo_lectura": ev.estado in ['finalizado', 'archivado'],
         "fecha_inicio": ev.fecha_inicio,
         "fecha_fin": ev.fecha_fin,
+        "xp_total_estimado": xp_total_evento,
         "total_inscritos": total_inscritos,
         "total_subeventos": len(subeventos),
         "subeventos": subeventos,
     }
+
+    if usuario is not None:
+        # Evalúo el acceso al macroevento con el mismo resumen de nivel que usé para sus subeventos.
+        ya_inscrito = ev.inscritos.filter(usuario_id=usuario.id).exists()
+        puede_inscribirse, motivo_bloqueo = evaluar_elegibilidad_macro_evento(
+            ev, usuario, resumen_nivel=nivel_usr, ya_inscrito=ya_inscrito
+        )
+        data["ya_inscrito"] = ya_inscrito
+        data["puede_inscribirse"] = puede_inscribirse
+        data["motivo_bloqueo"] = motivo_bloqueo
+
+    return data
 
 # Verifica si el usuario corresponde al instructor encargado de la actividad.
 def es_instructor_encargado(user, actividad):
@@ -288,6 +393,8 @@ class SuperAdminMacroEventosView(APIView):
 
     def get(self, request):
         filtro_estado = (request.query_params.get('estado') or '').strip().lower()
+        # Normalizo la dificultad solicitada para filtrar los macroeventos.
+        raw_dificultad = (request.query_params.get('dificultad') or '').strip().lower()
 
         eventos = MacroEvento.objects.exclude(
             titulo=CONTENEDOR_GENERAL_TITULO
@@ -312,6 +419,15 @@ class SuperAdminMacroEventosView(APIView):
         if filtro_estado:
             eventos = eventos.filter(estado=filtro_estado)
 
+        # Valido la dificultad solicitada antes de aplicarla al queryset de eventos.
+        if raw_dificultad and raw_dificultad != 'todos':
+            if raw_dificultad not in DIFICULTADES_VALIDAS:
+                return Response(
+                    {"error": f"Dificultad inválida: '{raw_dificultad}'. Valores permitidos: basico, intermedio, avanzado."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+            eventos = eventos.filter(dificultad=raw_dificultad)
+
         return Response(
             [serializar_macro_evento(ev, incluir_pin=True) for ev in eventos],
             status=status.HTTP_200_OK
@@ -327,6 +443,7 @@ class SuperAdminMacroEventosView(APIView):
                 titulo=safe_data['titulo'].strip(),
                 descripcion=safe_data.get('descripcion', '').strip(),
                 estado=safe_data.get('estado', 'borrador'),
+                dificultad=safe_data.get('dificultad', 'basico'),
                 fecha_inicio=safe_data.get('fecha_inicio'),
                 fecha_fin=safe_data.get('fecha_fin'),
                 creado_por=request.user,
@@ -358,6 +475,8 @@ class SuperAdminMacroEventosView(APIView):
                     descripcion=sub.get('descripcion', '').strip(),
                     tipo=tipo_sub,
                     estado=estado_sub,
+                    # Heredo la dificultad del macroevento para mantener consistentes sus subeventos.
+                    dificultad=nuevo_evento.dificultad,
                     cupo_maximo=cupo_final,
                     fecha_inicio=sub.get('fecha_inicio') or nuevo_evento.fecha_inicio,
                     fecha_fin=geo['fecha_fin'],
@@ -428,20 +547,37 @@ class SuperAdminMacroEventoDetailView(APIView):
         serializer.is_valid(raise_exception=True)
         safe_data = serializer.validated_data
 
+        # Comparo las fechas recibidas con las existentes para validar también las actualizaciones parciales.
+        nueva_inicio = safe_data.get('fecha_inicio', evento.fecha_inicio)
+        nueva_fin = safe_data.get('fecha_fin', evento.fecha_fin)
+        if nueva_inicio and nueva_fin and nueva_fin < nueva_inicio:
+            return Response(
+                {"error": "La fecha de finalización no puede ser anterior a la fecha de inicio."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
         # Aplico los cambios únicamente a los campos que fueron enviados en la petición.
         with transaction.atomic():
+            dificultad_cambio = False
             if 'titulo' in safe_data:
                 evento.titulo = safe_data['titulo'].strip()
             if 'descripcion' in safe_data:
                 evento.descripcion = safe_data['descripcion'].strip()
             if 'estado' in safe_data:
                 evento.estado = safe_data['estado']
+            if 'dificultad' in safe_data and safe_data['dificultad'] != evento.dificultad:
+                evento.dificultad = safe_data['dificultad']
+                dificultad_cambio = True
             if 'fecha_inicio' in safe_data:
                 evento.fecha_inicio = safe_data['fecha_inicio']
             if 'fecha_fin' in safe_data:
                 evento.fecha_fin = safe_data['fecha_fin']
 
             evento.save()
+
+            if dificultad_cambio:
+                # Propago la nueva dificultad a todos los subeventos del macroevento.
+                evento.actividades.update(dificultad=evento.dificultad)
 
             # Al finalizar el evento, sus subeventos pasan al valor ENUM 'finalizada'
             if evento.estado == 'finalizado':
@@ -511,12 +647,22 @@ class SuperAdminActividadesView(APIView):
                     status=status.HTTP_400_BAD_REQUEST
                 )
             actividades_qs = actividades_qs.filter(estado=filtro_estado)
+
+        # Valido la dificultad solicitada y la aplico al queryset de actividades.
+        raw_dificultad = (request.query_params.get('dificultad') or '').strip().lower()
+        if raw_dificultad and raw_dificultad != 'todos':
+            if raw_dificultad not in DIFICULTADES_VALIDAS:
+                return Response(
+                    {"error": f"Dificultad inválida: '{raw_dificultad}'. Valores permitidos: basico, intermedio, avanzado."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+            actividades_qs = actividades_qs.filter(dificultad=raw_dificultad)
+
         if macro_evento_id:
             actividades_qs = actividades_qs.filter(macro_evento_id=macro_evento_id)
         elif solo_individuales:
             actividades_qs = actividades_qs.filter(macro_evento__titulo=CONTENEDOR_GENERAL_TITULO)
 
-    # Evita agregar actividades a macroeventos que ya están finalizados o archivados.
         return Response(
             # Esta vista administrativa incluye el PIN de asistencia en la respuesta.
             [serializar_actividad(act, incluir_pin=True) for act in actividades_qs],
@@ -534,6 +680,7 @@ class SuperAdminActividadesView(APIView):
                 macro_evento = MacroEvento.objects.get(id=macro_id)
             except MacroEvento.DoesNotExist:
                 return Response({"error": "El Evento padre indicado no existe."}, status=status.HTTP_404_NOT_FOUND)
+            # Evito agregar subeventos a macroeventos finalizados o archivados.
             if macro_evento.estado in ['finalizado', 'archivado']:
                 return Response(
                     {"error": "No se pueden agregar subeventos a un evento que ya está finalizado."},
@@ -555,12 +702,17 @@ class SuperAdminActividadesView(APIView):
         cupo_final = None if safe_data.get('cupo_ilimitado') else safe_data.get('cupo_maximo')
         geo = aplicar_reglas_lugar_y_fechas(tipo_db, safe_data)
 
+        # Si asigno la actividad a un macroevento real, heredo la dificultad de su padre.
+        es_subevento = macro_evento.titulo != CONTENEDOR_GENERAL_TITULO
+        dificultad_final = macro_evento.dificultad if es_subevento else safe_data.get('dificultad', 'basico')
+
         nueva_act = Actividad.objects.create(
             macro_evento=macro_evento,
             titulo=safe_data['titulo'].strip(),
             descripcion=safe_data.get('descripcion', '').strip(),
             tipo=tipo_db,
             estado=safe_data.get('estado', 'borrador'),
+            dificultad=dificultad_final,
             cupo_maximo=cupo_final,
             fecha_inicio=safe_data.get('fecha_inicio'),
             fecha_fin=geo['fecha_fin'],
@@ -650,8 +802,14 @@ class SuperAdminActividadDetailView(APIView):
             actividad.descripcion = safe_data['descripcion'].strip()
         if 'tipo' in safe_data:
             actividad.tipo = tipo_final
+        # Identifico si debo mantener la dificultad sincronizada con un macroevento real.
+        es_subevento = bool(actividad.macro_evento and actividad.macro_evento.titulo != CONTENEDOR_GENERAL_TITULO)
         if 'estado' in safe_data:
             actividad.estado = estado_final
+        if es_subevento:
+            actividad.dificultad = actividad.macro_evento.dificultad
+        elif 'dificultad' in safe_data:
+            actividad.dificultad = safe_data['dificultad']
         if 'fecha_inicio' in safe_data:
             actividad.fecha_inicio = safe_data['fecha_inicio']
         if 'puntos_xp' in safe_data:
@@ -686,6 +844,14 @@ class SuperAdminActividadDetailView(APIView):
                     actividad.instructor = Instructor.objects.get(id=safe_data['instructor_id'])
                 except Instructor.DoesNotExist:
                     return Response({"error": "El Instructor no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+        # Valido el rango resultante después de aplicar los cambios parciales.
+        if tipo_final != 'Curso' and actividad.fecha_inicio and actividad.fecha_fin:
+            if actividad.fecha_fin < actividad.fecha_inicio:
+                return Response(
+                    {"error": "La fecha de finalización no puede ser anterior a la fecha de inicio."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
 
         actividad.save()
         return Response({
@@ -837,6 +1003,17 @@ class CatalogoActividadesView(APIView):
                     status=status.HTTP_400_BAD_REQUEST
                 )
             qs = qs.filter(estado=filtro_estado)
+
+        # Valido la dificultad solicitada antes de filtrar el catálogo.
+        raw_dificultad = (request.query_params.get('dificultad') or '').strip().lower()
+        if raw_dificultad and raw_dificultad != 'todos':
+            if raw_dificultad not in DIFICULTADES_VALIDAS:
+                return Response(
+                    {"error": f"Dificultad inválida: '{raw_dificultad}'. Valores permitidos: basico, intermedio, avanzado."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+            qs = qs.filter(dificultad=raw_dificultad)
+
         if macro_evento_id:
             qs = qs.filter(macro_evento_id=macro_evento_id)
         elif solo_individuales:
@@ -849,8 +1026,10 @@ class CatalogoActividadesView(APIView):
         if busqueda:
             qs = qs.filter(Q(titulo__icontains=busqueda) | Q(descripcion__icontains=busqueda))
 
+        # Calculo el nivel una sola vez y reutilizo el resumen en cada actividad.
+        resumen_nivel = obtener_resumen_nivel_usuario(user)
         return Response(
-            [serializar_actividad(act, usuario=user) for act in qs],
+            [serializar_actividad(act, usuario=user, resumen_nivel=resumen_nivel) for act in qs],
             status=status.HTTP_200_OK
         )
     

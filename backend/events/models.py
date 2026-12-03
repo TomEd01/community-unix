@@ -9,6 +9,7 @@ class MacroEvento(models.Model):
     titulo = models.CharField(max_length=255)
     descripcion = models.TextField(blank=True, default='')
     estado = models.CharField(max_length=30, default='borrador')  # borrador, reclutando, publicado
+    dificultad = models.CharField(max_length=20, default='basico') #Se agrega dificultad basico
     fecha_inicio = models.DateTimeField(null=True, blank=True)
     fecha_fin = models.DateTimeField(null=True, blank=True)
     creado_por = models.ForeignKey(
@@ -31,6 +32,7 @@ class Actividad(models.Model):
     descripcion = models.TextField(blank=True, default='')
     tipo = models.CharField(max_length=30)  # curso, exposicion, taller
     estado = models.CharField(max_length=30, default='borrador')  # reclutando, borrador, publicado
+    dificultad = models.CharField(max_length=20, default='basico')
     cupo_maximo = models.IntegerField(null=True, blank=True)
     fecha_inicio = models.DateTimeField(null=True, blank=True)
     fecha_fin = models.DateTimeField(null=True, blank=True)
@@ -127,18 +129,21 @@ class AsistenciaActividad(models.Model):
 
 
 class HistorialXP(models.Model):
+    """Registra los movimientos de XP y permite identificar su origen."""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     usuario = models.ForeignKey(
-        Usuario, on_delete=models.CASCADE, db_column='usuario_id', related_name='historial_xp'
+        settings.AUTH_USER_MODEL, on_delete=models.RESTRICT, db_column='usuario_id', related_name='historial_xp'
     )
     cantidad = models.IntegerField()
-    tipo = models.CharField(max_length=50)
-    referencia_tipo = models.CharField(max_length=50, null=True, blank=True)
+    tipo = models.CharField(max_length=30)
+    # Identifica opcionalmente el objeto que originó este movimiento de XP.
+    referencia_tipo = models.CharField(max_length=40, null=True, blank=True)
     referencia_id = models.UUIDField(null=True, blank=True)
-    clave_idempotencia = models.CharField(max_length=255, unique=True, null=True, blank=True)
-    descripcion = models.CharField(max_length=255, blank=True, default='')
+    clave_idempotencia = models.CharField(max_length=120, unique=True, null=True, blank=True) # Permite reconocer reintentos y evitar registrar dos veces la misma operación.
+    descripcion = models.CharField(max_length=240, default='')
     creado_por = models.ForeignKey(
-        Usuario, on_delete=models.SET_NULL, null=True, blank=True, db_column='creado_por'
+        settings.AUTH_USER_MODEL, on_delete=models.RESTRICT, db_column='creado_por',
+        null=True, blank=True, related_name='xp_otorgado'
     )
     created_at = models.DateTimeField(auto_now_add=True)
 

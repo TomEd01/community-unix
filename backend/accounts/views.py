@@ -13,6 +13,7 @@ from google.oauth2 import id_token
 from .serializers import GoogleAuthSerializer, CompletarPerfilSerializer, PerfilUpdateSerializer,HorarioClaseSerializer, VincularHorarioSerializer, SuperAdminPrivilegioSerializer
 from .models import Usuario, Alumno, Instructor, Externo, HorarioClase, VinculoAlumno
 from .permissions import EsSuperAdmin
+from events.niveles import obtener_resumen_nivel_usuario
 #Libreria para crear un JSON Web Token (JWT)
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenRefreshView
@@ -73,6 +74,7 @@ class GoogleLoginView(generics.CreateAPIView):
                 "Rol": user.rol,
                 "Nuevo": necesita_onboarding,
                 "es_superadmin": user.is_superuser,
+                "nivel": obtener_resumen_nivel_usuario(user),
                 "token": token_acceso,
                 "refresh": str(refresh),
                 "expira_en_segundos": int(settings.SIMPLE_JWT['ACCESS_TOKEN_LIFETIME'].total_seconds()),
@@ -229,6 +231,7 @@ class MiPerfilView(APIView):
             "nombre_completo": user.nombre_completo,
             "rol": user.rol,
             "es_superadmin": user.is_superuser,
+            "nivel": obtener_resumen_nivel_usuario(user),
         }
         try:
             if rol == 'Alumno':
