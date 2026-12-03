@@ -7,6 +7,7 @@ import 'package:blobatar/flutter.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import '../widgets/unix_level_badge.dart';
 
 import '../../main.dart';
 import 'externo_config.dart';
@@ -554,6 +555,12 @@ class _ExternoPerfilPageState extends State<ExternoPerfilPage> {
             ),
           ),
           SizedBox(height: 12),
+
+          UnixLevelBadge(
+            nivel: _perfil['nivel'],
+          ),
+          const SizedBox(height: 12),
+          
           SelectableText(
             id.isEmpty ? 'ID no disponible' : 'ID: $id',
             textAlign: TextAlign.center,

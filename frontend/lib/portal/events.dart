@@ -1,9 +1,13 @@
+import 'dart:math';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../theme/unix_theme.dart';
 import 'api.dart';
 import 'ui.dart';
 import 'applications.dart';
 import 'courses.dart' show requiredText;
+import 'applications.dart';
 
 String eventDate(dynamic value) {
   final d = DateTime.tryParse('$value')?.toLocal();
@@ -315,6 +319,8 @@ class _PortalEventsState extends State<PortalEvents> {
           spacing: 18,
           runSpacing: 9,
           children: [
+            if (event['dificultad_etiqueta'] != null)
+              badge(event['dificultad_etiqueta'].toString()),
             if (date != null)
               _metadata(
                 Icons.calendar_today_outlined,
@@ -761,8 +767,9 @@ class EventDetail extends StatefulWidget {
   final Object id;
   final String? type;
   final bool adminMode;
+  final String? parentDifficulty;
 
-  const EventDetail({super.key, required this.id, this.type, this.adminMode = false});
+  const EventDetail({super.key, required this.id, this.type, this.parentDifficulty, this.adminMode = false});
 
   @override
   State<EventDetail> createState() => _EventDetailState();
@@ -815,10 +822,20 @@ class _EventDetailState extends State<EventDetail> {
 
   // REGISTRAR O CANCELAR ASISTENCIA
 
+  void _attend() {
+    if (widget.adminMode || _busy || _event?['puede_inscribirse'] != true) return;
+    notice(context, 'La conexión de inscripciones está pendiente.');
+  }
+
   // ENVIAR SOLICITUD
 
   Future<void> _apply() async {
-    if (widget.adminMode || _busy || _event?['puede_postularse'] != true || _event?['solo_lectura'] == true) return;
+   if (widget.adminMode ||
+        _busy ||
+        _event?['puede_postularse'] != true ||
+        _event?['solo_lectura'] == true) {
+      return;
+    }   
 
     final data = await showDialog<Map<String, dynamic>>(
       context: context,
@@ -920,11 +937,15 @@ class _EventDetailState extends State<EventDetail> {
   }
 
   Future<void> _openSubevent(int index) async {
-    if (_busy || _event == null) return;
+    if (_event == null || _busy) return;
     final sub = records(_event!['subeventos'] ?? [])[index];
+    if (sub['id'] == null) return;
     await Navigator.push(context, MaterialPageRoute(
       builder: (_) => EventDetail(
-        id: sub['id'], type: sub['tipo'], adminMode: widget.adminMode,
+        id: sub['id'],
+        type: sub['tipo'],
+        adminMode: widget.adminMode,
+        parentDifficulty: _event?['dificultad']?.toString(),
       ),
     ));
     if (mounted) await _load();
@@ -952,6 +973,7 @@ class _EventDetailState extends State<EventDetail> {
     final tipo = _activityLabel(e['tipo']);
 
     final full = e['cupo_ilimitado'] != true && e['disponibles'] == 0;
+    final canEnroll = e['puede_inscribirse'] == true;
 
     final isAdmin = widget.adminMode;
 
@@ -982,6 +1004,8 @@ class _EventDetailState extends State<EventDetail> {
               runSpacing: 14,
 
               children: [
+                if (e['dificultad_etiqueta'] != null)
+                  badge(e['dificultad_etiqueta'].toString()),
                 if (e['fecha'] != null) Text('📅 ${eventDate(e['fecha'])}'),
                 if (e['fecha_fin'] != null) Text('Fin: ${eventDate(e['fecha_fin'])}'),
 
@@ -992,6 +1016,11 @@ class _EventDetailState extends State<EventDetail> {
                       ? 'Cupo: ilimitado'
                       : 'Cupo: ${e['cupo']} personas',
                 ),
+
+                if ((isAdmin || e['es_encargado'] == true) &&
+                    e['pin_asistencia'] != null &&
+                    e['pin_asistencia'].toString().isNotEmpty)
+                  Text('PIN de asistencia: ${e['pin_asistencia']}'),
 
                 if (e['puntos_xp'] != null && e['es_subevento'] != true && (isAdmin || e['genera_xp'] == true))
                   Text('Experiencia: ${e['puntos_xp']} XP'),
@@ -1145,6 +1174,17 @@ class _EventDetailState extends State<EventDetail> {
               runSpacing: 12,
 
               children: [
+                if (e['puede_gestionar_solicitudes'] == true)
+                  OutlinedButton.icon(
+                    onPressed: _busy ? null : () async {
+                      await Navigator.push(context, MaterialPageRoute(
+                        builder: (_) => EventApplications(event: e),
+                      ));
+                      if (mounted) await _load();
+                    },
+                    icon: const Icon(Icons.people_outline),
+                    label: const Text('Revisar solicitudes'),
+                  ),
                 // BOTONES EXCLUSIVOS DEL SUPER ADMIN
 
                 if (isAdmin) ...[
@@ -1155,8 +1195,10 @@ class _EventDetailState extends State<EventDetail> {
                         if (!mounted) return;
                         final result = await Navigator.push(context, MaterialPageRoute(
                           builder: (_) => EventEditor(
-                            event: detail, defaultType: detail['tipo'],
+                            event: detail,
+                            defaultType: detail['tipo'],
                             isSubevent: detail['es_subevento'] == true,
+                            parentDifficulty: widget.parentDifficulty,
                           ),
                         ));
                         if (!mounted) return;
@@ -1178,6 +1220,20 @@ class _EventDetailState extends State<EventDetail> {
                     icon: const Icon(Icons.delete_outline),
                     label: const Text('Eliminar'),
                   ),
+                ]
+                // BOTONES EXCLUSIVOS DE PARTICIPANTES
+                else ...[
+                  FilledButton.icon(
+                    onPressed: _busy || !canEnroll ? null : _attend,
+                    icon: const Icon(Icons.event_available),
+                    label: const Text('Inscribirme'),
+                  ),
+                  if (e['puede_postularse'] == true)
+                    OutlinedButton.icon(
+                      onPressed: _busy ? null : _apply,
+                      icon: const Icon(Icons.mic_none),
+                      label: const Text('Quiero ser Expositor'),
+                    ),
                 ],
                 if (e['puede_gestionar_solicitudes'] == true)
                   OutlinedButton.icon(
@@ -1198,10 +1254,22 @@ class _EventDetailState extends State<EventDetail> {
                   ),
               ],
             ),
+
+            if (!isAdmin && !canEnroll &&
+                (e['motivo_bloqueo']?.toString().isNotEmpty ?? false))
+              Padding(
+                padding: const EdgeInsets.only(top: 14),
+                child: muted(e['motivo_bloqueo'].toString()),
+              ),
+
             if (!isAdmin && e['mi_solicitud'] is Map)
               Padding(
                 padding: const EdgeInsets.only(top: 14),
-                child: Text('Solicitud de expositor: ${applicationStatus(e['mi_solicitud']['estado'])}'),
+
+                child: Text(
+                  'Solicitud de expositor: '
+                  '${applicationStatus(e['mi_solicitud']['estado'])}',
+                ),
               ),
 
             if (full)
@@ -1223,6 +1291,7 @@ class EventEditor extends StatefulWidget {
   final bool isSubevent;
   final DateTime? initialDate;
   final String initialPlace;
+  final String? parentDifficulty;
 
   const EventEditor({
     super.key,
@@ -1231,6 +1300,7 @@ class EventEditor extends StatefulWidget {
     this.isSubevent = false,
     this.initialDate,
     this.initialPlace = '',
+    this.parentDifficulty,
   });
 
   @override
@@ -1255,6 +1325,7 @@ class _EventEditorState extends State<EventEditor> {
   late final TextEditingController _place;
   late final TextEditingController _capacity;
   late final TextEditingController _xp;
+  late final TextEditingController _pin;
 
   final _search = TextEditingController();
 
@@ -1262,6 +1333,12 @@ class _EventEditorState extends State<EventEditor> {
   DateTime? _endDate;
   bool _hasStartDate = true;
   late String _state, _type;
+  late String _difficulty;
+  static const _difficultyLabels = {
+    'basico': 'Básico',
+    'intermedio': 'Intermedio',
+    'avanzado': 'Avanzado',
+  };
 
   String get _typeLabel => _type == 'Exposición' ? 'foro' : _type.toLowerCase();
 
@@ -1279,6 +1356,13 @@ class _EventEditorState extends State<EventEditor> {
   bool _unlimited = false;
 
   String? _error;
+
+  bool get _permitePin => _type == 'Taller' || _type == 'Exposición';
+
+  void _generarPin() {
+    final random = Random.secure();
+    _pin.text = random.nextInt(1000000).toString().padLeft(6, '0');
+  }
 
   @override
   void initState() {
@@ -1317,6 +1401,11 @@ class _EventEditorState extends State<EventEditor> {
       text: '${e?['puntos_xp'] ?? 10}',
     );
 
+    // NUEVO: PIN DE ASISTENCIA
+    _pin = TextEditingController(
+      text: e?['pin_asistencia']?.toString() ?? '',
+    );
+
     _date = DateTime.tryParse(
           '${e?['fecha'] ?? ''}',
         )?.toLocal() ??
@@ -1328,6 +1417,14 @@ class _EventEditorState extends State<EventEditor> {
     _state = e?['estado'] ?? 'Borrador';
 
     _type = e?['tipo'] ?? widget.defaultType;
+
+    final difficulty = widget.isSubevent
+        ? (widget.parentDifficulty ?? e?['dificultad'])
+        : e?['dificultad'];
+
+    _difficulty = _difficultyLabels.containsKey(difficulty)
+        ? difficulty.toString()
+        : 'basico';
 
     if (widget.isSubevent) {
       _type = switch (_type.toLowerCase()) {
@@ -1354,6 +1451,7 @@ class _EventEditorState extends State<EventEditor> {
     _place.dispose();
     _capacity.dispose();
     _xp.dispose();
+    _pin.dispose();
     _search.dispose();
 
     super.dispose();
@@ -1778,6 +1876,7 @@ class _EventEditorState extends State<EventEditor> {
           event: previous,
           defaultType: 'Taller',
           isSubevent: true,
+          parentDifficulty: _difficulty,
           initialDate: _date,
           initialPlace: _place.text.trim(),
         ),
@@ -1886,14 +1985,8 @@ class _EventEditorState extends State<EventEditor> {
 
     final state = _state;
 
-    if (widget.event == null && _hasStartDate && state != 'Borrador' &&
-        state != 'Finalizado' && !_date.isAfter(DateTime.now())) {
-      notice(context, 'Selecciona una fecha futura.');
-      return;
-    }
-
-    if (_hasStartDate && _type != 'Curso' && _endDate != null && _endDate!.isBefore(_date)) {
-      notice(context, 'La fecha final no puede ser anterior a la inicial.');
+    if (_type != 'Curso' && _endDate != null && (!_hasStartDate || _endDate!.isBefore(_date))) {
+      notice(context, 'Selecciona una fecha inicial y una fecha final igual o posterior.');
       return;
     }
     setState(() => _saving = true);
@@ -1922,6 +2015,10 @@ class _EventEditorState extends State<EventEditor> {
         'tipo': _type,
 
         'estado': state,
+        'dificultad': _difficulty,
+
+        if (_permitePin && _pin.text.trim().isNotEmpty)
+          'pin_asistencia': _pin.text.trim(),
 
         'encargados_ids': _selected
             .map((i) => i['id'])
@@ -1933,6 +2030,7 @@ class _EventEditorState extends State<EventEditor> {
         if (!widget.isSubevent && _type == 'Evento')
           'subeventos': _subevents.map((sub) {
             return Map<String, dynamic>.from(sub)
+              ..['dificultad'] = _difficulty
               ..remove('puntos_xp');
           }).toList(),
 
@@ -1958,6 +2056,7 @@ class _EventEditorState extends State<EventEditor> {
         };
 
         subevent.remove('puntos_xp');
+        if (!_permitePin) subevent.remove('pin_asistencia');
 
         if (mounted) {
           Navigator.pop(context, subevent);
@@ -2062,7 +2161,7 @@ class _EventEditorState extends State<EventEditor> {
         const SizedBox(height: 16),
 
         if (_hasStartDate)
-          TextButton(onPressed: () => setState(() => _hasStartDate = false), child: const Text('Sin fecha inicial')),
+          TextButton(onPressed: () => setState(() { _hasStartDate = false; _endDate = null; }), child: const Text('Sin fecha inicial')),
         if (_type != 'Curso') ...[
           Row(children: [
             Expanded(child: OutlinedButton.icon(
@@ -2093,6 +2192,28 @@ class _EventEditorState extends State<EventEditor> {
           ]),
           const SizedBox(height: 16),
         ],
+
+        // DIFICULTAD
+        DropdownButtonFormField<String>(
+          initialValue: _difficulty,
+          decoration: InputDecoration(
+            labelText: 'Dificultad',
+            helperText: widget.isSubevent ? 'Heredada del evento principal' : null,
+          ),
+          items: _difficultyLabels.entries.map((entry) =>
+            DropdownMenuItem(value: entry.key, child: Text(entry.value)),
+          ).toList(),
+          onChanged: widget.isSubevent || _saving ? null : (value) {
+            if (value == null) return;
+            setState(() {
+              _difficulty = value;
+              for (final sub in _subevents) {
+                sub['dificultad'] = value;
+              }
+            });
+          },
+        ),
+        const SizedBox(height: 16),
 
         // TIPO DE ACTIVIDAD
         DropdownButtonFormField<String>(
@@ -2394,6 +2515,63 @@ class _EventEditorState extends State<EventEditor> {
         ),
 
         const SizedBox(height: 18),
+
+        // PIN DE ASISTENCIA
+        if (_permitePin) ...[
+          panel(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Row(
+                  children: [
+                    Icon(Icons.lock_outline, color: portalOrange),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'PIN de asistencia',
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                muted('Genera un código de seis dígitos para registrar asistencia.'),
+                const SizedBox(height: 16),
+                TextFormField(
+                  controller: _pin,
+                  enabled: !_saving,
+                  maxLength: 6,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.digitsOnly,
+                  ],
+                  decoration: const InputDecoration(
+                    labelText: 'PIN de asistencia',
+                    prefixIcon: Icon(Icons.lock_outline),
+                  ),
+                  validator: (value) {
+                    final pin = value?.trim() ?? '';
+                    if (pin.isEmpty) {
+                      return (widget.event?['pin_asistencia']?.toString().isNotEmpty ?? false)
+                          ? 'Introduce el PIN existente o genera uno nuevo'
+                          : null;
+                    }
+                    if (!RegExp(r'^\d{6}$').hasMatch(pin)) {
+                      return 'El PIN debe tener 6 dígitos';
+                    }
+                    return null;
+                  },
+                ),
+                OutlinedButton.icon(
+                  onPressed: _saving ? null : _generarPin,
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('Generar PIN'),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 18),
+        ],
 
         // PUNTOS DE EXPERIENCIA
 

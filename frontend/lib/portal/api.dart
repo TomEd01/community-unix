@@ -225,6 +225,65 @@ class PortalApi {
     ) as Map);
   }
 
+  static Future<List<Map<String, dynamic>>> publicList(
+    String type, {bool assignedOnly = false}
+  ) async {
+    final macro = apiType(type) == 'evento';
+    final response = await adminRequest(
+      macro ? '/eventos/' : '/actividades/',
+      query: macro ? null : {
+        'tipo': apiType(type),
+        if (!assignedOnly) 'solo_individuales': 'true',
+        if (assignedOnly) 'mis_asignadas': 'true',
+      },
+    );
+    return records(response).map(adminRecord).toList();
+  }
+
+  static Future<Map<String, dynamic>> publicDetail(Object id, String type) async {
+    final path = apiType(type) == 'evento' ? '/eventos/$id/' : '/actividades/$id/';
+    return adminRecord(Map<String, dynamic>.from(await adminRequest(path) as Map));
+  }
+
+  static Future<String> originalRole() async {
+    final profile = await adminRequest('/api/auth/perfil/me/');
+    return (profile['rol'] ?? profile['Rol'] ?? '').toString().trim().toLowerCase();
+  }
+
+  static Future<void> applyForActivity(Object id, Map<String, dynamic> data) async {
+    await adminRequest('/actividades/$id/postularse/', method: 'POST', data: data);
+  }
+
+  static Future<List<Map<String, dynamic>>> myApplications({String? state}) async {
+    final response = await adminRequest('/mis-solicitudes/',
+      query: state == null ? null : {'estado': state},
+    );
+    if (response is List) return records(response);
+    if (response is Map) {
+      final items = response['solicitudes'] ?? response['results'];
+      if (items is List) return records(items);
+    }
+    throw Exception('Formato de solicitudes inesperado.');
+  }
+
+  static Future<Map<String, dynamic>> activityApplications(
+    Object id, {String? state, String query = ''}
+  ) async {
+    return Map<String, dynamic>.from(await adminRequest(
+      '/actividades/$id/solicitudes/',
+      query: {
+        if (state != null) 'estado': state,
+        if (query.trim().isNotEmpty) 'q': query.trim(),
+      },
+    ) as Map);
+  }
+
+  static Future<Map<String, dynamic>> reviewApplication(Object id, String action) async {
+    return Map<String, dynamic>.from(await adminRequest(
+      '/solicitudes/$id/revisar/', method: 'PATCH', data: {'accion': action},
+    ) as Map);
+  }
+
   static Map<String, dynamic> activityPayload(Map<String, dynamic> data) {
     final type = apiType(data['tipo']);
     final unlimited = data['cupo_ilimitado'] == true;
@@ -235,6 +294,7 @@ class PortalApi {
       'titulo': data['titulo'],
       'descripcion': data['descripcion'] ?? '',
       'tipo': type,
+      if (data['dificultad'] != null) 'dificultad': data['dificultad'],
       'estado': data['estado'].toString().toLowerCase(),
       'fecha_inicio': data['fecha'],
       'fecha_fin': type == 'curso' ? null : data['fecha_fin'],
@@ -253,31 +313,21 @@ class PortalApi {
 
   static Future<void> saveAdmin(Map<String, dynamic> data, {Object? id}) async {
     final macro = apiType(data['tipo']) == 'evento';
-    final payload = macro
-        ? <String, dynamic>{
-            'titulo': data['titulo'],
-            'descripcion': data['descripcion'] ?? '',
-            'estado': data['estado'].toString().toLowerCase(),
-            'fecha_inicio': data['fecha'],
-            'fecha_fin': data['fecha_fin'],
-            if (id == null)
-              'subeventos': records(data['subeventos'] ?? [])
-                  .map(
-                    (sub) => activityPayload({
-                      ...sub,
-                      'es_subevento': true,
-                      if (data['estado'] == 'Finalizado')
-                        'estado': 'Finalizado',
-                    }),
-                  )
-                  .toList(),
-          }
-        : activityPayload(data);
-    await adminRequest(
-      adminPath(data['tipo'], id),
-      method: id == null ? 'POST' : 'PATCH',
-      data: payload,
-    );
+    final payload = macro ? <String, dynamic>{
+      'titulo': data['titulo'],
+      'descripcion': data['descripcion'] ?? '',
+      if (data['dificultad'] != null) 'dificultad': data['dificultad'],
+      'estado': data['estado'].toString().toLowerCase(),
+      'fecha_inicio': data['fecha'],
+      'fecha_fin': data['fecha_fin'],
+      if (id == null)
+        'subeventos': records(data['subeventos'] ?? []).map(
+          (sub) => activityPayload({...sub, 'es_subevento': true,
+            if (data['estado'] == 'Finalizado') 'estado': 'Finalizado'}),
+        ).toList(),
+    } : activityPayload(data);
+    await adminRequest(adminPath(data['tipo'], id),
+        method: id == null ? 'POST' : 'PATCH', data: payload);
   }
 
   static Future<Map<String, dynamic>> saveSubevent(

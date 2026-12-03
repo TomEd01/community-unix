@@ -577,6 +577,14 @@ class _PortalCoursesState extends State<PortalCourses> {
                       height: 1.4,
                     ),
                   ),
+
+                  if (course['dificultad_etiqueta'] != null)
+                    Chip(
+                      label: Text(
+                        course['dificultad_etiqueta'].toString(),
+                      ),
+                    ),
+
                   const SizedBox(height: 15),
                   if (!widget.adminMode && rawProgress is num) ...[
                     ClipRRect(
