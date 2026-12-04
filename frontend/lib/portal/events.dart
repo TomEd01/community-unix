@@ -7,7 +7,6 @@ import 'api.dart';
 import 'ui.dart';
 import 'applications.dart';
 import 'courses.dart' show requiredText;
-import 'applications.dart';
 
 String eventDate(dynamic value) {
   final d = DateTime.tryParse('$value')?.toLocal();
@@ -1009,9 +1008,11 @@ class _EventDetailState extends State<EventDetail> {
                 if (e['fecha'] != null) Text('📅 ${eventDate(e['fecha'])}'),
                 if (e['fecha_fin'] != null) Text('Fin: ${eventDate(e['fecha_fin'])}'),
 
-                if (e['tipo'] != 'Evento') Text('Lugar: ${e['lugar']}'),
+                if (e['lugar'] != null) Text('Lugar: ${e['lugar']}'),
 
-                if (e['tipo'] != 'Evento') Text(
+                if (e['cupo_ilimitado'] == true ||
+        (e['cupo'] as num? ?? 0) > 0)
+        Text(
                   e['cupo_ilimitado'] == true
                       ? 'Cupo: ilimitado'
                       : 'Cupo: ${e['cupo']} personas',
@@ -1031,9 +1032,7 @@ class _EventDetailState extends State<EventDetail> {
 
             // INSCRITOS
             Text(
-              e['tipo'] == 'Evento'
-                  ? '${e['inscritos']} inscritos'
-                  : e['cupo_ilimitado'] == true
+              (e['disponibles'] == null && e['cupo_ilimitado'] != true) ? "${e['inscritos']} inscritos" : e['cupo_ilimitado'] == true
                   ? '${e['inscritos']} inscritos · Cupo ilimitado'
                   : '${e['inscritos']} inscritos · '
                         '${e['disponibles']} lugares disponibles',
@@ -1357,7 +1356,10 @@ class _EventEditorState extends State<EventEditor> {
 
   String? _error;
 
-  bool get _permitePin => _type == 'Taller' || _type == 'Exposición';
+  bool get _permitePin =>
+      _type == 'Evento' ||
+      _type == 'Taller' ||
+      _type == 'Exposición';
 
   void _generarPin() {
     final random = Random.secure();
@@ -1992,7 +1994,7 @@ class _EventEditorState extends State<EventEditor> {
     setState(() => _saving = true);
 
     try {
-      final capacity = _type == 'Evento' || _unlimited
+      final capacity = _unlimited
           ? 30
           : int.parse(_capacity.text.trim());
 
@@ -2257,9 +2259,7 @@ class _EventEditorState extends State<EventEditor> {
         const SizedBox(height: 16),
 
         // LUGAR O MODALIDAD
-        if (_type == 'Evento')
-          const SizedBox.shrink()
-        else if (_type == 'Curso')
+        if (_type == 'Curso')
           const InputDecorator(
             decoration: InputDecoration(
               labelText: 'Lugar o modalidad',
@@ -2669,7 +2669,11 @@ class _EventEditorState extends State<EventEditor> {
                   builder: (ctx, c) {
                     if (c.maxWidth < 750) {
                       return Column(
-                        children: [info, if (_type != 'Evento') ...[const SizedBox(height: 28), people]],
+                        children: [
+      info,
+      const SizedBox(height: 28),
+      people,
+    ],
                       );
                     }
 
@@ -2679,10 +2683,8 @@ class _EventEditorState extends State<EventEditor> {
                       children: [
                         Expanded(child: info),
 
-                        if (_type != 'Evento') ...[
-                          const SizedBox(width: 28),
-                          Expanded(child: people),
-                        ],
+                        const SizedBox(width: 28),
+    Expanded(child: people),
                       ],
                     );
                   },
