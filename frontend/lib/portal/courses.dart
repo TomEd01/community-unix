@@ -3,7 +3,6 @@ import 'package:flutter/services.dart';
 import 'package:file_selector/file_selector.dart';
 import '../theme/unix_theme.dart';
 import 'api.dart';
-import 'events.dart' show EventEditor, EventDetail;
 import 'ui.dart';
 import 'video.dart';
 
@@ -49,9 +48,7 @@ class _PortalCoursesState extends State<PortalCourses> {
     });
 
     try {
-      final data = records(
-        await PortalApi.publicList('Curso'),
-      );
+      final data = records(await PortalApi.request('cursos/'));
 
       if (mounted) {
         setState(() => _courses = data);
@@ -70,24 +67,6 @@ class _PortalCoursesState extends State<PortalCourses> {
   // CREAR O EDITAR CURSO
 
   Future<void> _edit([Map<String, dynamic>? course]) async {
-    if (widget.adminMode) {
-      try {
-        final detail = course == null
-            ? null
-            : await PortalApi.adminDetail(course['id'], 'Curso');
-        if (!mounted) return;
-        await Navigator.push(
-          context,
-          MaterialPageRoute(
-            builder: (_) => EventEditor(event: detail, defaultType: 'Curso'),
-          ),
-        );
-        if (mounted) await _load();
-      } catch (e) {
-        if (mounted) notice(context, errorText(e));
-      }
-      return;
-    }
     final data = await courseForm(context, course);
 
     if (data == null || !mounted) return;
@@ -121,11 +100,7 @@ class _PortalCoursesState extends State<PortalCourses> {
     setState(() => _deleting = true);
 
     try {
-      if (widget.adminMode) {
-        await PortalApi.deleteAdmin(course['id'], 'Curso');
-      } else {
-        await PortalApi.request('cursos/${course['id']}/', method: 'DELETE');
-      }
+      await PortalApi.request('cursos/${course['id']}/', method: 'DELETE');
 
       if (mounted) await _load();
     } catch (error) {
@@ -185,6 +160,7 @@ class _PortalCoursesState extends State<PortalCourses> {
     final scheme = Theme.of(context).colorScheme;
 
     final courses = _courses.where((c) {
+      final isPublished = widget.adminMode || c['publicado'] == true;
 
       final matchesSearch = '${c['titulo'] ?? ''}'.toLowerCase().contains(
         _query,
@@ -199,7 +175,7 @@ class _PortalCoursesState extends State<PortalCourses> {
           selectedLevel.isEmpty ||
           courseLevel == selectedLevel;
 
-      return matchesSearch && matchesLevel;
+      return isPublished && matchesSearch && matchesLevel;
     }).toList();
 
     return LayoutBuilder(
@@ -243,15 +219,6 @@ class _PortalCoursesState extends State<PortalCourses> {
               ),
             ],
 
-            if (widget.adminMode)
-              Align(
-                alignment: Alignment.centerRight,
-                child: FilledButton.icon(
-                  onPressed: widget.onCreate ?? () => _edit(),
-                  icon: const Icon(Icons.add),
-                  label: const Text('Crear curso'),
-                ),
-              ),
             const SizedBox(height: 18),
 
             // BUSCADOR
@@ -506,8 +473,7 @@ class _PortalCoursesState extends State<PortalCourses> {
                         borderRadius: BorderRadius.circular(30),
                       ),
                       child: Text(
-                        course['estado']?.toString() ??
-                            (published ? 'Publicado' : 'Borrador'),
+                        published ? 'Publicado' : 'Borrador',
                         style: TextStyle(
                           color: published
                               ? const Color(0xFF176B43)
@@ -543,7 +509,7 @@ class _PortalCoursesState extends State<PortalCourses> {
                           ),
                         ),
                       ),
-                      if (xp != null && (widget.adminMode || course['genera_xp'] == true)) ...[
+                      if (xp != null) ...[
                         const SizedBox(width: 8),
                         Container(
                           padding: const EdgeInsets.symmetric(
@@ -577,16 +543,8 @@ class _PortalCoursesState extends State<PortalCourses> {
                       height: 1.4,
                     ),
                   ),
-
-                  if (course['dificultad_etiqueta'] != null)
-                    Chip(
-                      label: Text(
-                        course['dificultad_etiqueta'].toString(),
-                      ),
-                    ),
-
                   const SizedBox(height: 15),
-                  if (!widget.adminMode && rawProgress is num) ...[
+                  if (!widget.adminMode) ...[
                     ClipRRect(
                       borderRadius: BorderRadius.circular(20),
                       child: LinearProgressIndicator(
@@ -611,7 +569,6 @@ class _PortalCoursesState extends State<PortalCourses> {
                   ],
                   Divider(height: 1, color: UnixColors.border),
                   const SizedBox(height: 13),
-
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
@@ -624,7 +581,10 @@ class _PortalCoursesState extends State<PortalCourses> {
                                 await Navigator.push(
                                   context,
                                   MaterialPageRoute(
-                                    builder: (_) => EventDetail(id: course['id'], type: 'Curso', adminMode: widget.adminMode),
+                                    builder: (_) => CourseDetail(
+                                      id: course['id'],
+                                      adminMode: widget.adminMode,
+                                    ),
                                   ),
                                 );
                                 if (mounted) _load();
@@ -635,7 +595,9 @@ class _PortalCoursesState extends State<PortalCourses> {
                               : Icons.play_arrow_rounded,
                           size: 17,
                         ),
-                        label: Text('Ver curso'),
+                        label: Text(
+                          widget.adminMode ? 'Ver curso' : 'Continuar',
+                        ),
                         style: FilledButton.styleFrom(
                           backgroundColor: const Color(0xFF2563EB),
                           foregroundColor: Colors.white,
@@ -654,7 +616,7 @@ class _PortalCoursesState extends State<PortalCourses> {
                       ),
                       if (widget.adminMode) ...[
                         OutlinedButton.icon(
-                          onPressed: _deleting || course['solo_lectura'] == true ? null : () => _edit(course),
+                          onPressed: _deleting ? null : () => _edit(course),
                           icon: const Icon(Icons.edit_outlined, size: 16),
                           label: const Text('Editar'),
                           style: OutlinedButton.styleFrom(
@@ -674,12 +636,18 @@ class _PortalCoursesState extends State<PortalCourses> {
                           ),
                         ),
                         OutlinedButton.icon(
-                          onPressed: _deleting || course['solo_lectura'] == true ? null : () => _deleteCourse(course),
+                          onPressed: _deleting
+                              ? null
+                              : () => _deleteCourse(course),
                           icon: const Icon(Icons.delete_outline, size: 16),
                           label: const Text('Eliminar'),
                           style: OutlinedButton.styleFrom(
-                            foregroundColor: Colors.red,
-                            side: const BorderSide(color: Colors.redAccent),
+                            foregroundColor: const Color(0xFFE04444),
+                            side: BorderSide(
+                              color: const Color(
+                                0xFFE04444,
+                              ).withValues(alpha: 0.55),
+                            ),
                             padding: const EdgeInsets.symmetric(
                               horizontal: 12,
                               vertical: 12,
@@ -695,14 +663,14 @@ class _PortalCoursesState extends State<PortalCourses> {
                         ),
                       ],
                     ],
-                  ), // Wrap
+                  ),
                 ],
-              ), // Column del Padding
-            ), // Padding
+              ),
+            ),
           ],
-        ), // Column exterior
-      ), // Container
-    ); // SizedBox
+        ),
+      ),
+    );
   }
 
   IconData _iconForCourse(String title) {
@@ -3079,10 +3047,7 @@ class _StudentLessonViewerPageState extends State<StudentLessonViewerPage> {
                     tooltip: 'Copiar código',
                     onPressed: () async {
                       await Clipboard.setData(ClipboardData(text: content));
-
-                      if (!mounted) return;
-
-                      notice(context, 'Código copiado.');
+                      if (context.mounted) notice(context, 'Código copiado.');
                     },
                     icon: const Icon(
                       Icons.copy_rounded,
