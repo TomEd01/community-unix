@@ -56,9 +56,7 @@ class PortalApi {
       throw Exception('Inicia sesión para continuar.');
     }
 
-    final url = Uri.parse(
-      _backendUrl,
-    ).resolve(path).replace(queryParameters: query);
+    final url = backendEndpoint(path, baseUrl: _backendUrl, query: query);
     final headers = {
       'Accept': 'application/json',
       'Authorization': 'Bearer $token',
@@ -121,7 +119,7 @@ class PortalApi {
           : state[0].toUpperCase() + state.substring(1),
       'fecha': raw['fecha_inicio'],
       'cupo': raw['cupo_maximo'] ?? 0,
-      'cupo_ilimitado': !macro && raw['cupo_ilimitado'] == true,
+      'cupo_ilimitado': raw['cupo_ilimitado'] == true,
       'inscritos': raw['inscritos_actuales'] ?? raw['total_inscritos'] ?? 0,
       'disponibles': raw['lugares_disponibles'],
       'publicado': state == 'publicado',
@@ -229,7 +227,6 @@ class PortalApi {
     final type = apiType(data['tipo']);
     final unlimited = data['cupo_ilimitado'] == true;
     final ids = data['encargados_ids'] as List? ?? [];
-    final subevent = data['es_subevento'] == true;
     final instructor = ids.isEmpty ? null : ids.single;
     return {
       'titulo': data['titulo'],
@@ -243,7 +240,7 @@ class PortalApi {
       'cupo_ilimitado': unlimited,
       'cupo_maximo': unlimited ? null : data['cupo'],
       'instructor_id': instructor,
-      if (!subevent && data['puntos_xp'] != null)
+      if (data['puntos_xp'] != null)
         'puntos_xp': data['puntos_xp'],
       if (data.containsKey('contenido_bloques'))
         'contenido_bloques': data['contenido_bloques'],
@@ -252,23 +249,46 @@ class PortalApi {
     };
   }
 
-  static Future<void> saveAdmin(Map<String, dynamic> data, {Object? id}) async {
+  static Future<void> saveAdmin(
+    Map<String, dynamic> data, {
+    Object? id,
+  }) async {
     final macro = apiType(data['tipo']) == 'evento';
-    final payload = macro ? <String, dynamic>{
-      'titulo': data['titulo'],
-      'descripcion': data['descripcion'] ?? '',
-      if (data['dificultad'] != null) 'dificultad': data['dificultad'],
-      'estado': data['estado'].toString().toLowerCase(),
-      'fecha_inicio': data['fecha'],
-      'fecha_fin': data['fecha_fin'],
-      if (id == null)
-        'subeventos': records(data['subeventos'] ?? []).map(
-          (sub) => activityPayload({...sub, 'es_subevento': true,
-            if (data['estado'] == 'Finalizado') 'estado': 'Finalizado'}),
-        ).toList(),
-    } : activityPayload(data);
-    await adminRequest(adminPath(data['tipo'], id),
-        method: id == null ? 'POST' : 'PATCH', data: payload);
+    final ids = data['encargados_ids'] as List? ?? [];
+    final unlimited = data['cupo_ilimitado'] == true;
+
+    final payload = macro
+        ? <String, dynamic>{
+            'titulo': data['titulo'],
+            'descripcion': data['descripcion'] ?? '',
+            'estado': data['estado'].toString().toLowerCase(),
+            if (data['dificultad'] != null)
+              'dificultad': data['dificultad'],
+            'fecha_inicio': data['fecha'],
+            'fecha_fin': data['fecha_fin'],
+            'lugar': data['lugar'],
+            'cupo_ilimitado': unlimited,
+            'cupo_maximo': unlimited ? null : data['cupo'],
+            'instructor_id': ids.isEmpty ? null : ids.first,
+            if (data.containsKey('pin_asistencia'))
+              'pin_asistencia': data['pin_asistencia'],
+            if (id == null)
+              'subeventos': records(data['subeventos'] ?? [])
+                  .map((sub) => activityPayload({
+                    ...sub,
+                    'es_subevento': true,
+                    if (data['estado'] == 'Finalizado')
+                      'estado': 'Finalizado',
+                  }))
+                  .toList(),
+          }
+        : activityPayload(data);
+
+    await adminRequest(
+      adminPath(data['tipo'], id),
+      method: id == null ? 'POST' : 'PATCH',
+      data: payload,
+    );
   }
 
   static Future<Map<String, dynamic>> saveSubevent(
