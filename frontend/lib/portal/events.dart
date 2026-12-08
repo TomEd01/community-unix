@@ -766,9 +766,8 @@ class EventDetail extends StatefulWidget {
   final Object id;
   final String? type;
   final bool adminMode;
-  final String? parentDifficulty;
 
-  const EventDetail({super.key, required this.id, this.type, this.parentDifficulty, this.adminMode = false});
+  const EventDetail({super.key, required this.id, this.type, this.adminMode = false});
 
   @override
   State<EventDetail> createState() => _EventDetailState();
@@ -944,7 +943,6 @@ class _EventDetailState extends State<EventDetail> {
         id: sub['id'],
         type: sub['tipo'],
         adminMode: widget.adminMode,
-        parentDifficulty: _event?['dificultad']?.toString(),
       ),
     ));
     if (mounted) await _load();
@@ -1023,7 +1021,7 @@ class _EventDetailState extends State<EventDetail> {
                     e['pin_asistencia'].toString().isNotEmpty)
                   Text('PIN de asistencia: ${e['pin_asistencia']}'),
 
-                if (e['puntos_xp'] != null && e['es_subevento'] != true && (isAdmin || e['genera_xp'] == true))
+                if (e['puntos_xp'] != null && (isAdmin || e['genera_xp'] == true))
                   Text('Experiencia: ${e['puntos_xp']} XP'),
               ],
             ),
@@ -1197,7 +1195,6 @@ class _EventDetailState extends State<EventDetail> {
                             event: detail,
                             defaultType: detail['tipo'],
                             isSubevent: detail['es_subevento'] == true,
-                            parentDifficulty: widget.parentDifficulty,
                           ),
                         ));
                         if (!mounted) return;
@@ -1227,12 +1224,6 @@ class _EventDetailState extends State<EventDetail> {
                     icon: const Icon(Icons.event_available),
                     label: const Text('Inscribirme'),
                   ),
-                  if (e['puede_postularse'] == true)
-                    OutlinedButton.icon(
-                      onPressed: _busy ? null : _apply,
-                      icon: const Icon(Icons.mic_none),
-                      label: const Text('Quiero ser Expositor'),
-                    ),
                 ],
                 if (e['puede_gestionar_solicitudes'] == true)
                   OutlinedButton.icon(
@@ -1290,7 +1281,6 @@ class EventEditor extends StatefulWidget {
   final bool isSubevent;
   final DateTime? initialDate;
   final String initialPlace;
-  final String? parentDifficulty;
 
   const EventEditor({
     super.key,
@@ -1299,7 +1289,6 @@ class EventEditor extends StatefulWidget {
     this.isSubevent = false,
     this.initialDate,
     this.initialPlace = '',
-    this.parentDifficulty,
   });
 
   @override
@@ -1420,9 +1409,7 @@ class _EventEditorState extends State<EventEditor> {
 
     _type = e?['tipo'] ?? widget.defaultType;
 
-    final difficulty = widget.isSubevent
-        ? (widget.parentDifficulty ?? e?['dificultad'])
-        : e?['dificultad'];
+    final difficulty = e?['dificultad'];
 
     _difficulty = _difficultyLabels.containsKey(difficulty)
         ? difficulty.toString()
@@ -1878,7 +1865,6 @@ class _EventEditorState extends State<EventEditor> {
           event: previous,
           defaultType: 'Taller',
           isSubevent: true,
-          parentDifficulty: _difficulty,
           initialDate: _date,
           initialPlace: _place.text.trim(),
         ),
@@ -2026,15 +2012,11 @@ class _EventEditorState extends State<EventEditor> {
             .map((i) => i['id'])
             .toList(),
 
-        if (!widget.isSubevent && _type != 'Evento')
+        if (_type != 'Evento')
           'puntos_xp': int.parse(_xp.text.trim()),
 
         if (!widget.isSubevent && _type == 'Evento')
-          'subeventos': _subevents.map((sub) {
-            return Map<String, dynamic>.from(sub)
-              ..['dificultad'] = _difficulty
-              ..remove('puntos_xp');
-          }).toList(),
+          'subeventos': _subevents,
 
         if (!widget.isSubevent && _type == 'Curso')
           'contenido_bloques': _content,
@@ -2057,7 +2039,6 @@ class _EventEditorState extends State<EventEditor> {
             'cupo_maximo': capacity,
         };
 
-        subevent.remove('puntos_xp');
         if (!_permitePin) subevent.remove('pin_asistencia');
 
         if (mounted) {
@@ -2200,19 +2181,14 @@ class _EventEditorState extends State<EventEditor> {
           initialValue: _difficulty,
           decoration: InputDecoration(
             labelText: 'Dificultad',
-            helperText: widget.isSubevent ? 'Heredada del evento principal' : null,
+            helperText: _type == 'Evento' ? 'Informativa para el evento' : null,
           ),
           items: _difficultyLabels.entries.map((entry) =>
             DropdownMenuItem(value: entry.key, child: Text(entry.value)),
           ).toList(),
-          onChanged: widget.isSubevent || _saving ? null : (value) {
+          onChanged: _saving ? null : (value) {
             if (value == null) return;
-            setState(() {
-              _difficulty = value;
-              for (final sub in _subevents) {
-                sub['dificultad'] = value;
-              }
-            });
+            setState(() => _difficulty = value);
           },
         ),
         const SizedBox(height: 16),
@@ -2575,7 +2551,7 @@ class _EventEditorState extends State<EventEditor> {
 
         // PUNTOS DE EXPERIENCIA
 
-        if (!widget.isSubevent && _type != 'Evento')
+        if (_type != 'Evento')
           panel(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,

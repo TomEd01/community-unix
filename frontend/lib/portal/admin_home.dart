@@ -73,7 +73,7 @@ class _AdminPortalHomeState extends State<AdminPortalHome> {
           children: [
             Expanded(
               child: muted(
-                'Gestiona cursos, talleres, exposiciones y eventos.',
+                'Gestiona cursos, talleres, foros y eventos.',
               ),
             ),
             IconButton(
