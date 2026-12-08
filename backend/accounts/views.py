@@ -18,8 +18,6 @@ from events.niveles import obtener_resumen_nivel_usuario
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenRefreshView
 from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
-from django.utils.decorators import method_decorator
-from django.views.decorators.csrf import csrf_exempt
 
 class GoogleLoginView(generics.CreateAPIView):
     serializer_class = GoogleAuthSerializer
@@ -112,7 +110,7 @@ class RenovarTokenView(TokenRefreshView):
             status=status.HTTP_200_OK
         )
 
-@method_decorator(csrf_exempt, name='dispatch')
+
 class CompletarPerfilView(APIView):
     # Se exige el token JWT: Si la petición no trae un token válido, 
     # Django la rechaza automáticamente con un error 401 Unauthorized.
@@ -156,7 +154,7 @@ class CompletarPerfilView(APIView):
                     Alumno.objects.update_or_create(
                         usuario=user,
                         defaults={
-                            'numero_control': safe_data.get('numero_control'),
+                            'numero_control': num_control_limpio,
                             'procedencia': procedencia_final
                         }
                     )
@@ -702,14 +700,14 @@ class SuperAdminUsuarioDetailView(APIView):
         except Usuario.DoesNotExist:
             return Response({"error": "El usuario especificado no existe."}, status=status.HTTP_404_NOT_FOUND)
 
-        usuario_objetivo.is_superuser = nuevo_estado
-        usuario_objetivo.save()
-
         if nuevo_estado and (usuario_objetivo.rol or '').capitalize() == 'Externo':
             return Response(
                 {"error": "No se puede otorgar permisos de Super Admin a usuarios con rol Externo. Solo Instructores y Alumnos."},
                 status=status.HTTP_400_BAD_REQUEST
             )
+
+        usuario_objetivo.is_superuser = nuevo_estado
+        usuario_objetivo.save()
 
         accion = "otorgado" if nuevo_estado else "revocado"
         return Response({
