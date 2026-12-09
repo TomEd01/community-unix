@@ -397,11 +397,12 @@ class InstructorHorariosView(APIView):
 
         try:
             instructor = Instructor.objects.get(usuario=request.user)
-            nuevo_bloque = HorarioClase.objects.create(
-                instructor=instructor,
-                materia=safe_data['materia'],
-                horario=safe_data['horario']
-            )
+            with transaction.atomic():
+                nuevo_bloque = HorarioClase.objects.create(
+                    instructor=instructor,
+                    materia=safe_data['materia'],
+                    horario=safe_data['horario']
+                )
         except Instructor.DoesNotExist:
             return Response({"error": "Perfil de instructor no encontrado."}, status=status.HTTP_404_NOT_FOUND)
         except IntegrityError:
