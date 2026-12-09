@@ -1,6 +1,6 @@
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import Q
+from django.db.models import Q, Sum
 from rest_framework import generics, status
 from rest_framework.response import Response
 from rest_framework.permissions import AllowAny
@@ -14,6 +14,7 @@ from .serializers import GoogleAuthSerializer, CompletarPerfilSerializer, Perfil
 from .models import Usuario, Alumno, Instructor, Externo, HorarioClase, VinculoAlumno
 from .permissions import EsSuperAdmin
 from events.niveles import obtener_resumen_nivel_usuario
+from events.models import Actividad, AsistenciaActividad, Folio, HistorialXP, InscripcionMacro, MacroEvento, SolicitudExpositor
 #Libreria para crear un JSON Web Token (JWT)
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenRefreshView
@@ -52,6 +53,15 @@ class GoogleLoginView(generics.CreateAPIView):
                 user.set_unusable_password()
                 user.save()
 
+            if not user.is_active:
+                return Response(
+                    {
+                        "error": "Tu cuenta se encuentra desactivada. Contacta a un administrador.",
+                        "codigo": "cuenta_desactivada",
+                    },
+                    status=status.HTTP_403_FORBIDDEN
+                )
+
             # Verifico si el usuario realmente completó su registro en alguna de las tablas de rol
             tiene_perfil = (
                 Alumno.objects.filter(usuario=user).exclude(numero_control='').exists() or
@@ -86,6 +96,23 @@ class RenovarTokenView(TokenRefreshView):
     permission_classes = [AllowAny]
 
     def post(self, request, *args, **kwargs):
+
+        raw_refresh = request.data.get("refresh")
+        if raw_refresh:
+            try:
+                token_obj = RefreshToken(raw_refresh)
+                user_id = token_obj.get("user_id")
+                if not Usuario.objects.filter(id=user_id, is_active=True).exists():
+                    return Response(
+                        {
+                            "error": "Tu cuenta se encuentra desactivada. No es posible renovar la sesión.",
+                            "codigo": "cuenta_desactivada",
+                        },
+                        status=status.HTTP_401_UNAUTHORIZED
+                    )
+            except (TokenError, InvalidToken):
+                pass
+
         serializer = self.get_serializer(data=request.data)
         try:
             serializer.is_valid(raise_exception=True)
@@ -718,22 +745,32 @@ class SuperAdminUsuarioDetailView(APIView):
         }, status=status.HTTP_200_OK)
 
     def delete(self, request, usuario_id):
-        # Elimina permanentemente una cuenta por mal comportamiento sin dejar rastro (CASCADE)
+        # Desactivación lógica por Super Admin (sin borrado físico ni anonimización).
         if request.user.id == usuario_id:
             return Response(
-                {"error": "No puedes eliminar tu propia cuenta de Super Admin desde este panel."},
+                {"error": "No puedes desactivar tu propia cuenta de Super Admin desde este panel."},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
         try:
             usuario_objetivo = Usuario.objects.get(id=usuario_id)
         except Usuario.DoesNotExist:
-            return Response({"error": "El usuario que intentas eliminar no existe."}, status=status.HTTP_404_NOT_FOUND)
+            return Response({"error": "El usuario especificado no existe."}, status=status.HTTP_404_NOT_FOUND)
 
-        nombre_borrado = usuario_objetivo.nombre_completo
-        email_borrado = usuario_objetivo.email
-        usuario_objetivo.delete()
+        if not usuario_objetivo.is_active:
+            return Response(
+                {"error": "Esta cuenta ya se encuentra desactivada."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
 
-        return Response({
-            "mensaje": f"La cuenta de {nombre_borrado} ({email_borrado}) fue eliminada permanentemente."
-        }, status=status.HTTP_200_OK)
+        usuario_objetivo.is_active = False
+        usuario_objetivo.save(update_fields=['is_active'])
+
+        return Response(
+            {
+                "mensaje": f"La cuenta de {usuario_objetivo.nombre_completo} ({usuario_objetivo.email}) fue desactivada correctamente.",
+                "usuario_id": usuario_objetivo.id,
+                "activo": usuario_objetivo.is_active,
+            },
+            status=status.HTTP_200_OK
+        )
