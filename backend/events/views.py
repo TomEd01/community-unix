@@ -864,6 +864,7 @@ class SuperAdminActividadDetailView(APIView):
         }, status=status.HTTP_200_OK)
 
     def delete(self, request, actividad_id):
+        # Cancelación lógica de la Actividad (prohibido borrado físico de historial)."""
         try:
             actividad = Actividad.objects.get(id=actividad_id)
         except Actividad.DoesNotExist:
@@ -871,13 +872,20 @@ class SuperAdminActividadDetailView(APIView):
 
         if actividad.estado in ['finalizada', 'cancelada']:
             return Response(
-                {"error": "No se puede eliminar una actividad finalizada porque conserva su historial."},
+                {"error": f"No se puede cancelar una actividad en estado '{estado_actividad_para_frontend(actividad.estado)}'."},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        titulo = actividad.titulo
-        actividad.delete()
-        return Response({"mensaje": f"La actividad '{titulo}' fue eliminada."}, status=status.HTTP_200_OK)
+        actividad.estado = 'cancelada'
+        actividad.save(update_fields=['estado'])
+        return Response(
+            {
+                "mensaje": f"La actividad '{actividad.titulo}' fue marcada como cancelada conservando su historial.",
+                "actividad_id": str(actividad.id),
+                "estado": estado_actividad_para_frontend(actividad.estado),
+            },
+            status=status.HTTP_200_OK
+        )
 
 # Catálogo público y visibilidad por rol / estado
 class CatalogoMacroEventosView(APIView):
