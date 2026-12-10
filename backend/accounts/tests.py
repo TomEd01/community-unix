@@ -7,6 +7,7 @@ from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from .models import Alumno, Externo, HorarioClase, Instructor, Usuario, VinculoAlumno
+from events.tests import asegurar_tablas_events_en_memoria
 
 REST_SIN_THROTTLE = {
     **settings.REST_FRAMEWORK,
@@ -25,6 +26,11 @@ NIVEL_MOCK = {
 
 @override_settings(REST_FRAMEWORK=REST_SIN_THROTTLE)
 class AccountsBaseTestCase(APITestCase):
+    @classmethod
+    def setUpClass(cls):
+        asegurar_tablas_events_en_memoria()
+        super().setUpClass()
+    
     def setUp(self):
         patcher = patch('accounts.views.obtener_resumen_nivel_usuario', return_value=NIVEL_MOCK)
         self.mock_nivel = patcher.start()
