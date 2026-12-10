@@ -298,3 +298,85 @@ class MisClasesYVinculoAcademicoTests(AccountsBaseTestCase):
         self.assertFalse(res_alerta.data['vinculado'])
         self.assertTrue(res_alerta.data['horario_eliminado'])
         self.assertIn('Redes', res_alerta.data['ultimo_registro'])
+
+class EliminacionHibridaYDesactivacionTests(AccountsBaseTestCase):
+    @patch('accounts.views.obtener_saldo_xp_real', return_value=-195)
+    def test_alumno_con_xp_negativo_no_puede_eliminar_cuenta(self, _mock_xp):
+        user, _ = self.crear_alumno(email='deudor@cancun.tecnm.mx', num_control='21530999')
+        self.autenticar(user)
+
+        res = self.client.delete('/api/auth/perfil/me/')
+        self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(res.data['codigo'], 'saldo_xp_negativo')
+        self.assertEqual(res.data['xp_total'], -195)
+        self.assertTrue(Usuario.objects.filter(id=user.id, is_active=True).exists())
+
+    @patch('accounts.views.usuario_tiene_historial_institucional', return_value=False)
+    @patch('accounts.views.obtener_saldo_xp_real', return_value=0)
+    def test_usuario_sin_historial_se_elimina_fisicamente(self, _mock_xp, _mock_hist):
+        user, _ = self.crear_alumno(email='limpio@cancun.tecnm.mx', num_control='21530888')
+        user_id = user.id
+        self.autenticar(user)
+
+        res = self.client.delete('/api/auth/perfil/me/')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.data['modo'], 'eliminacion_fisica')
+        self.assertFalse(Usuario.objects.filter(id=user_id).exists())
+
+    @patch('accounts.views.usuario_tiene_historial_institucional', return_value=True)
+    @patch('accounts.views.obtener_saldo_xp_real', return_value=120)
+    def test_usuario_con_historial_se_anonimiza_irreversiblemente(self, _mock_xp, _mock_hist):
+        profe_user, inst = self.crear_instructor()
+        user, alumno = self.crear_alumno(email='hist@cancun.tecnm.mx', num_control='21530777')
+        h = HorarioClase.objects.create(instructor=inst, materia='SO', horario='10:00 - 11:00')
+        VinculoAlumno.objects.create(alumno=alumno, horario_clase=h, respaldo_horario='Profe | SO')
+
+        refresh = self.autenticar(user)
+        res = self.client.delete('/api/auth/perfil/me/')
+
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.data['modo'], 'anonimizacion_irreversible')
+
+        user.refresh_from_db()
+        alumno.refresh_from_db()
+        self.assertFalse(user.is_active)
+        self.assertEqual(user.nombre_completo, 'Usuario eliminado')
+        self.assertEqual(user.email, f'deleted_{user.id}@anon.local')
+        self.assertEqual(alumno.numero_control, f'ANON-{user.id}')
+        self.assertEqual(alumno.procedencia, '')
+        self.assertFalse(VinculoAlumno.objects.filter(alumno=alumno).exists())
+
+        # Su refresh token queda bloqueado inmediatamente
+        res_ref = self.client.post('/api/auth/token/refresh/', {'refresh': str(refresh)}, format='json')
+        self.assertEqual(res_ref.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(res_ref.data['codigo'], 'cuenta_desactivada')
+
+    @patch('accounts.views.id_token.verify_oauth2_token')
+    def test_superadmin_desactiva_sin_borrar_y_bloquea_login_y_refresh(self, mock_verify):
+        admin, _ = self.crear_instructor(email='sa@cancun.tecnm.mx', num_control='ADM-99')
+        admin.is_superuser = True
+        admin.save()
+
+        objetivo, _ = self.crear_alumno(email='target@cancun.tecnm.mx', num_control='21530666')
+        refresh_objetivo = RefreshToken.for_user(objetivo)
+
+        self.autenticar(admin)
+        res_del = self.client.delete(f'/api/auth/superadmin/usuarios/{objetivo.id}/')
+        self.assertEqual(res_del.status_code, status.HTTP_200_OK)
+
+        objetivo.refresh_from_db()
+        # Conserva datos personales pero queda desactivado
+        self.assertFalse(objetivo.is_active)
+        self.assertEqual(objetivo.email, 'target@cancun.tecnm.mx')
+
+        # Bloqueado en Google Login
+        self.client.credentials()
+        mock_verify.return_value = {'email': objetivo.email, 'name': objetivo.nombre_completo}
+        res_login = self.client.post('/api/auth/google/', {'id_token': 'tok'}, format='json')
+        self.assertEqual(res_login.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(res_login.data['codigo'], 'cuenta_desactivada')
+
+        # Bloqueado en Refresh Token
+        res_ref = self.client.post('/api/auth/token/refresh/', {'refresh': str(refresh_objetivo)}, format='json')
+        self.assertEqual(res_ref.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(res_ref.data['codigo'], 'cuenta_desactivada')
