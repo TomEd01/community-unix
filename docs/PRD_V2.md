@@ -374,8 +374,20 @@ Un evento finalizado o cancelado conservará su historial y será visible según
 **FR-028 — Naturaleza principal**  
 El Evento Padre actúa como contenedor temático y organizativo de actividades hijas **opcionales**. El Evento Padre **no otorga XP global**; el XP individual y la dificultad obligatoria se configuran en cada actividad hija.
 
-**FR-28 — Visibilidad por turno**  
+**FR-029 — Visibilidad por turno**  
 Un evento padre será visible para un alumno en el catálogo siempre que cuente con al menos una actividad hija visible para el turno del alumno (incluidos los cursos asíncronos, que son visibles para todos los turnos).
+
+**FR-029.1 — Confirmación y cierre selectivo al finalizar Evento Padre:**  
+Al seleccionar el estado `Finalizado` para un Evento Padre, el sistema deberá detectar si existen actividades hijas vigentes (`Publicada`, `En curso` o `Reclutando`) o con fecha de finalización futura, y solicitar **confirmación explícita** al Super Admin detallando el impacto antes de aplicar el cambio. Al confirmarse, se aplicará cierre selectivo sin sobrescritura masiva:
+  - Hijas en `Finalizada`, `Cancelada` o `Borrador`: **no se modifican**.
+  - Hijas en `Reclutando`: pasan a **`Cancelada`** y sus solicitudes pendientes se rechazan automáticamente con notificación (nunca pasan a `Finalizada`).
+  - Hijas en `Publicada` o `En curso` (**Cursos**): pasan a **`Finalizada`**, cerrando inscripciones y avances, y disparando el tratamiento de alumnos en `Cursando` (`-195 XP` y registro incompleto en historial).
+  - Hijas en `Publicada` o `En curso` (**Talleres y Foros**): pasan a **`Finalizada`** para nuevas inscripciones, pero **conservan intacta la ventana de +24 horas** posteriores a su `fecha_fin` programada para que el instructor realice correcciones o retiros de asistencia.
+
+**Fechas reales de ejecución vs. etapas previas:** Las fechas `fecha_inicio` y `fecha_fin` del Evento Padre representan **únicamente los días reales de ejecución** del evento. Las fases de `Borrador` y `Reclutando` corresponden a etapas operativas previas controladas por el cambio de estado del Super Admin.
+- **Alcance exclusivo de `Reclutando` en el Evento Padre:** Mientras el Evento Padre permanece en estado `Reclutando`, los miembros únicamente pueden visualizar qué actividades hijas están reclutando y postularse como expositores (o recibir enlaces de invitación de externos). La reserva general de cupos como asistente se habilita únicamente hasta que el evento pasa a estado `Publicado`.
+
+
 
 > Conservar intactos los estados del evento padre: ``Borrador``, ``Reclutando``, ``Publicado``, ``Finalizado`` y ``Cancelado``, así como la prohibición de borrado físico cuando exista historial.  
 **Dificultad informativa del Evento Padre:** La dificultad asignada al Evento Padre (`Básico`, `Intermedio`, `Avanzado`) es **únicamente informativa** y **no bloquea** su visibilidad ni la inscripción al contenedor, permitiendo que un evento padre avanzado agrupe una ruta progresiva de actividades hijas básicas, intermedias y avanzadas.
@@ -402,6 +414,13 @@ Una vez aprobado, el alumno o externo recibe privilegios de expositor únicament
 
 **FR-036 — Búsqueda e invitación directa**   
 Super Admin e instructores autorizados podrán buscar alumnos y externos registrados para invitarlos a una actividad en estado `Reclutando`. Si un `Instructor` desea impartir un tema puede añadirse como responsable; si participa como asistente sin ser responsable, puede decidir exponer sin requerir privilegios de expositor.
+
+**FR-037 — Reglas durante publicación parcial (Evento Padre `Publicado` + actividad hija `Reclutando`):**  
+Si el Evento Padre ya pasó a estado `Publicado` mientras un Taller o Foro hijo continúa en estado `Reclutando`:
+  1. Los enlaces de invitación directa para externos quedan **caducados** y no permiten nuevas altas automáticas.
+  2. La postulación abierta en esa actividad hija acepta **únicamente a `Alumnos`** que aún deseen participar como expositores.
+  3. Si no existen alumnos postulados, la impartición queda respaldada por el **Instructor responsable** de la actividad.
+  4. Para incorporaciones de último momento durante ese estado, tanto el **Instructor responsable** de la actividad como el **Super Admin** conservan permiso para **agregar manualmente** al miembro requerido (respetando el límite máximo de 10 expositores y el registro auditable).
 
 
 **Distinción importante:** `Reclutando` en el evento padre abre la convocatoria general y permite descubrir oportunidades. `Reclutando` en una actividad hija indica que esa actividad específica acepta postulaciones. Los dos estados no deben confundirse.
@@ -431,6 +450,10 @@ Cuando un alumno cancele su reservación antes de que comience la actividad, el 
 
 **FR-047 — XP y dificultad independientes por actividad**  
 Toda actividad (sea hija de un evento padre o independiente) tendrá configurados su propio XP individual —propuesto por el instructor o acordado con Super Admin— y su nivel de dificultad (``Básico``, ``Intermedio`` o ``Avanzado``).
+
+**FR-048 — Restricción de fechas de actividades hijas dentro del Evento Padre:**  
+Al crear o editar una actividad hija perteneciente a un Evento Padre, su `fecha_inicio` no podrá ser anterior a la `fecha_inicio` del Evento Padre y su `fecha_fin` no podrá ser posterior a la `fecha_fin` del Evento Padre. En el caso de **Cursos hijos** (sin `fecha_fin` propia), su `fecha_inicio` deberá ubicarse dentro del rango del Evento Padre y concluirán con el cierre del Evento Padre. Si el Super Admin intenta reducir el rango de fechas de un Evento Padre que ya tiene hijas registradas fuera del nuevo intervalo, el sistema deberá advertirlo e impedir la inconsistencia.
+
 
 ## 6.6 Inscripción al evento padre
 
@@ -546,6 +569,10 @@ Si un instructor tiene más de una clase u horario, cada lista específica se di
 
 **FR-094 — Consulta no equivale a corrección**  
 La posibilidad de visualizar una lista y la autorización para modificar una asistencia se controlan como permisos separados.
+
+**FR-095 — Independencia del plazo de +24 horas frente al cierre del Evento Padre:**  
+Aunque el Evento Padre y el Taller o Foro hijo hayan pasado a estado `Finalizado`, el instructor autorizado **conserva completas las 24 horas posteriores a la `fecha_fin` programada de esa actividad** para confirmar o retirar asistencias ante excepciones, quedando dicha corrección bajo su responsabilidad y con registro auditable (autor, fecha, método y motivo).
+
 
 > **Límite de intentos en validación automática (PIN y GPS):** Durante la ventana automática de 15 minutos desde la hora exacta de inicio, el alumno dispone de un máximo de **3 intentos de PIN** y **3 intentos de geolocalización**. Si agota cualquiera de los dos límites o falla la validación automática, el check-in automático se bloquea y su registro queda pendiente de corrección manual por un instructor autorizado dentro del plazo de 24 horas posteriores al cierre programado.
 
@@ -738,6 +765,10 @@ La clasificación se determina automáticamente, sin selección manual.
 **Saldos negativos:** Cuando el saldo de XP de un alumno sea negativo (`< 0`), el valor numérico debe mostrarse visualmente en color rojo. La etiqueta de nivel que se mostrará cuando exista un saldo negativo queda pendiente de definición en `PD-020`.
 
 ## 6.15 Externos e integración a la comunidad
+
+**Vigencia, bloqueo en `Borrador` y caducidad del enlace:** El mecanismo de invitación directa aplica únicamente a **Talleres y Foros** (nunca a Cursos).
+    - **Activación y protección en `Borrador`:** El enlace solo es válido mientras la actividad esté en estado **`Reclutando`** (y, cuando pertenece a un Evento Padre, **únicamente mientras el Evento Padre también esté en `Reclutando`**). Si se intenta abrir mientras el evento o bloque sigue en `Borrador`, el sistema bloquea el acceso mostrando un aviso de que el enlace aún no está activo, **sin consumir el uso único ni registrar el primer acceso**. En la interfaz, la generación/envío de enlaces se deshabilita o advierte fuera de `Reclutando`.
+    - **Caducidad automática:** Cuando el Evento Padre sale del estado `Reclutando` (por ejemplo, al pasar a `Publicado`), los enlaces de invitación asociados **caducan** automáticamente. En el caso de actividades **independientes** (sin Evento Padre), el enlace caduca en cuanto la propia actividad sale de `Reclutando`.
 
 ### 6.15.1 Estado inicial del externo
 
@@ -1182,7 +1213,7 @@ Estos puntos no deben bloquear la consolidación del PRD, pero deben resolverse 
 | PD-009 | Folio por cinco exposiciones | **CERRADO** Definir exactamente qué exposiciones cuentan, si se requiere que estén finalizadas y el formato del folio de logro. | Producto |
 | PD-010 | Estado de exposiciones | **CERRADO** Precisar cómo se cuenta una exposición impartida cuando hay más de un expositor. | Producto |
 | PD-011 | Horarios | Confirmar si solo se prohíbe duplicar un horario exacto o también cualquier solapamiento parcial. | Producto / Backend |
-| PD-012 | Propagación al finalizar evento | Definir cómo se comportan actividades hijas no finalizadas al cerrar el padre, preservando cursos incompletos e historial. | Producto |
+| PD-012 | Propagación al finalizar evento | **Cerrado** Cierre selectivo con alerta de confirmación, cancelación de hijas en `Reclutando`, cierre de `Publicada`/`En curso` y preservación de la ventana de +24 horas de corrección en Talleres/Foros (Secciones `6.3` y `6.9`). | Producto |
 | PD-013 | Cancelación administrativa de curso | Precisar si Super Admin puede cancelar un curso completo en circunstancias excepcionales, aunque el alumno no pueda abandonarlo como flujo ordinario. | Producto |
 | PD-014 | PIN | Definir si existen intentos limitados para PIN incorrecto, longitud final, rotación y forma de publicación al instructor/expositor. | Producto / Backend / QA |
 | PD-015 | Cierre de evento padre | Precisar el momento del cierre general de participación y cómo se resuelven casos que no puedan validarse por geolocalización. | Producto |
