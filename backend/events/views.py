@@ -536,7 +536,7 @@ class SuperAdminMacroEventoDetailView(APIView):
         except MacroEvento.DoesNotExist:
             return Response({"error": "El Evento no existe."}, status=status.HTTP_404_NOT_FOUND)
 
-        if evento.estado in ['finalizado', 'archivado']:
+        if evento.estado in ['finalizado', 'cancelado', 'archivado']:
             return Response(
                 {"error": "Este evento ya fue finalizado y se encuentra en modo consulta histórica."},
                 status=status.HTTP_400_BAD_REQUEST
@@ -579,10 +579,6 @@ class SuperAdminMacroEventoDetailView(APIView):
                 # Propago la nueva dificultad a todos los subeventos del macroevento.
                 evento.actividades.update(dificultad=evento.dificultad)
 
-            # Al finalizar el evento, sus subeventos pasan al valor ENUM 'finalizada'
-            if evento.estado == 'finalizado':
-                evento.actividades.exclude(estado='finalizada').update(estado='finalizada')
-
         return Response({
             "mensaje": "Evento actualizado correctamente.",
             "macro_evento_id": str(evento.id),
@@ -591,20 +587,28 @@ class SuperAdminMacroEventoDetailView(APIView):
 
     # Elimino de manera permanente un Macro Evento específico de la base de datos.
     def delete(self, request, macro_evento_id):
+        # Cancelación lógica del Evento Padre (prohibido borrado físico de historial).
         try:
             evento = MacroEvento.objects.get(id=macro_evento_id)
         except MacroEvento.DoesNotExist:
             return Response({"error": "El Evento no existe."}, status=status.HTTP_404_NOT_FOUND)
 
-        if evento.estado in ['finalizado', 'archivado']:
+        if evento.estado in ['finalizado', 'cancelado', 'archivado']:
             return Response(
-                {"error": "No se puede eliminar un evento finalizado porque conserva su historial de asistencias."},
+                {"error": f"No se puede cancelar un evento en estado '{evento.estado}'."},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        titulo = evento.titulo
-        evento.delete()
-        return Response({"mensaje": f"El evento '{titulo}' fue eliminado."}, status=status.HTTP_200_OK)
+        evento.estado = 'cancelado'
+        evento.save(update_fields=['estado'])
+        return Response(
+            {
+                "mensaje": f"El evento '{evento.titulo}' fue marcado como cancelado conservando su historial.",
+                "macro_evento_id": str(evento.id),
+                "estado": evento.estado,
+            },
+            status=status.HTTP_200_OK
+        )
 
 # CRUD de actividades (cursos, talleres, foros y subeventos)
 class SuperAdminActividadesView(APIView):

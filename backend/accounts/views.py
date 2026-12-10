@@ -26,7 +26,6 @@ def obtener_saldo_xp_real(usuario):
         total=Sum('cantidad')
     )['total'] or 0
 
-
 def usuario_tiene_historial_institucional(usuario):
     # Verifica si el usuario cuenta con cualquier registro histórico en la plataforma.
     if (
