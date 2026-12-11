@@ -1,6 +1,6 @@
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import Q
+from django.db.models import Q, Sum
 from rest_framework import generics, status
 from rest_framework.response import Response
 from rest_framework.permissions import AllowAny
@@ -14,10 +14,37 @@ from .serializers import GoogleAuthSerializer, CompletarPerfilSerializer, Perfil
 from .models import Usuario, Alumno, Instructor, Externo, HorarioClase, VinculoAlumno
 from .permissions import EsSuperAdmin
 from events.niveles import obtener_resumen_nivel_usuario
+from events.models import Actividad, AsistenciaActividad, Folio, HistorialXP, InscripcionMacro, MacroEvento, SolicitudExpositor
 #Libreria para crear un JSON Web Token (JWT)
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenRefreshView
 from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
+
+def obtener_saldo_xp_real(usuario):
+    # Devuelve el saldo real de XP del usuario (permite valores negativos).
+    return HistorialXP.objects.filter(usuario=usuario).aggregate(
+        total=Sum('cantidad')
+    )['total'] or 0
+
+def usuario_tiene_historial_institucional(usuario):
+    # Verifica si el usuario cuenta con cualquier registro histórico en la plataforma.
+    if (
+        InscripcionMacro.objects.filter(usuario=usuario).exists()
+        or AsistenciaActividad.objects.filter(Q(usuario=usuario) | Q(registrada_por=usuario)).exists()
+        or Folio.objects.filter(Q(usuario=usuario) | Q(emitido_por=usuario)).exists()
+        or HistorialXP.objects.filter(Q(usuario=usuario) | Q(creado_por=usuario)).exists()
+        or SolicitudExpositor.objects.filter(Q(usuario=usuario) | Q(revisado_por=usuario)).exists()
+        or MacroEvento.objects.filter(creado_por=usuario).exists()
+        or Actividad.objects.filter(creado_por=usuario).exists()
+    ):
+        return True
+
+    if hasattr(usuario, 'instructor') and Actividad.objects.filter(instructor=usuario.instructor).exists():
+        return True
+    if hasattr(usuario, 'alumno') and Actividad.objects.filter(expositor=usuario.alumno).exists():
+        return True
+
+    return False
 
 class GoogleLoginView(generics.CreateAPIView):
     serializer_class = GoogleAuthSerializer
@@ -51,6 +78,15 @@ class GoogleLoginView(generics.CreateAPIView):
                 # Asigno una contraseña inutilizable ya que la autenticación depende de Google
                 user.set_unusable_password()
                 user.save()
+
+            if not user.is_active:
+                return Response(
+                    {
+                        "error": "Tu cuenta se encuentra desactivada. Contacta a un administrador.",
+                        "codigo": "cuenta_desactivada",
+                    },
+                    status=status.HTTP_403_FORBIDDEN
+                )
 
             # Verifico si el usuario realmente completó su registro en alguna de las tablas de rol
             tiene_perfil = (
@@ -86,6 +122,23 @@ class RenovarTokenView(TokenRefreshView):
     permission_classes = [AllowAny]
 
     def post(self, request, *args, **kwargs):
+
+        raw_refresh = request.data.get("refresh")
+        if raw_refresh:
+            try:
+                token_obj = RefreshToken(raw_refresh)
+                user_id = token_obj.get("user_id")
+                if not Usuario.objects.filter(id=user_id, is_active=True).exists():
+                    return Response(
+                        {
+                            "error": "Tu cuenta se encuentra desactivada. No es posible renovar la sesión.",
+                            "codigo": "cuenta_desactivada",
+                        },
+                        status=status.HTTP_401_UNAUTHORIZED
+                    )
+            except (TokenError, InvalidToken):
+                pass
+
         serializer = self.get_serializer(data=request.data)
         try:
             serializer.is_valid(raise_exception=True)
@@ -325,15 +378,83 @@ class MiPerfilView(APIView):
             "nombre_actualizado": user.nombre_completo
         }, status=status.HTTP_200_OK)
     def delete(self, request):
-        # Identifico al usuario exclusivamente por su token JWT para evitar borrados no autorizados (BOLA/IDOR)
+        # Eliminación híbrida de cuenta propia.
         user = request.user
-        email_eliminado = user.email
-        # Elimino el registro raíz; gracias a CASCADE se destruye su perfil de rol sin dejar rastro
-        user.delete()
-        return Response({
-            "mensaje": "Cuenta eliminada permanentemente sin dejar rastro.",
-            "email_eliminado": email_eliminado
-        }, status=status.HTTP_200_OK)
+        rol = (user.rol or '').capitalize()
+
+        # Candado exclusivo para Alumno con deuda de XP (< 0)
+        if rol == 'Alumno':
+            xp_real = obtener_saldo_xp_real(user)
+            if xp_real < 0:
+                return Response(
+                    {
+                        "error": "No puedes eliminar tu cuenta mientras tengas un saldo negativo de XP. Regulariza tu saldo a 0 XP o más para continuar.",
+                        "codigo": "saldo_xp_negativo",
+                        "xp_total": xp_real,
+                    },
+                    status=status.HTTP_403_FORBIDDEN
+                )
+
+        # En caso de no tener historial institucional -> borrado físico completo
+        if not usuario_tiene_historial_institucional(user):
+            email_eliminado = user.email
+            user.delete()
+            return Response(
+                {
+                    "mensaje": "Cuenta eliminada permanentemente sin dejar rastro.",
+                    "modo": "eliminacion_fisica",
+                    "email_eliminado": email_eliminado,
+                },
+                status=status.HTTP_200_OK
+            )
+
+        # Caso con historial historial -> soft delete + anonimización irreversible ("cascarón vacío")
+        with transaction.atomic():
+            correo_anon = f"deleted_{user.id}@anon.local"
+            id_anon = f"ANON-{user.id}"
+
+            user.nombre_completo = "Usuario eliminado"
+            user.email = correo_anon
+            user.is_active = False
+            user.is_superuser = False
+            user.is_staff = False
+            user.set_unusable_password()
+            user.save()
+
+            if hasattr(user, 'alumno'):
+                alumno = user.alumno
+                VinculoAlumno.objects.filter(alumno=alumno).delete()
+                alumno.numero_control = id_anon
+                alumno.procedencia = ""
+                alumno.save(update_fields=['numero_control', 'procedencia'])
+
+            if hasattr(user, 'instructor'):
+                instructor = user.instructor
+                # Elimina únicamente horarios sin alumnos vinculados para no romper avisos activos
+                HorarioClase.objects.filter(instructor=instructor, alumnos_vinculados__isnull=True).delete()
+                instructor.numero_control = id_anon
+                instructor.procedencia = ""
+                instructor.departamento = ""
+                instructor.especialidad = ""
+                instructor.grado_academico = ""
+                instructor.save(update_fields=[
+                    'numero_control', 'procedencia', 'departamento', 'especialidad', 'grado_academico'
+                ])
+
+            if hasattr(user, 'externo'):
+                Externo.objects.filter(usuario=user).update(
+                    numero_control=id_anon,
+                    tipo_experiencia="",
+                    organizacion="",
+                )
+
+        return Response(
+            {
+                "mensaje": "Tu cuenta fue desactivada y tus datos personales fueron anonimizados de forma irreversible, conservando el historial institucional.",
+                "modo": "anonimizacion_irreversible",
+            },
+            status=status.HTTP_200_OK
+        )
 
 class InstructorHorariosView(APIView):
     permission_classes = [IsAuthenticated]
@@ -718,22 +839,32 @@ class SuperAdminUsuarioDetailView(APIView):
         }, status=status.HTTP_200_OK)
 
     def delete(self, request, usuario_id):
-        # Elimina permanentemente una cuenta por mal comportamiento sin dejar rastro (CASCADE)
+        # Desactivación lógica por Super Admin (sin borrado físico ni anonimización).
         if request.user.id == usuario_id:
             return Response(
-                {"error": "No puedes eliminar tu propia cuenta de Super Admin desde este panel."},
+                {"error": "No puedes desactivar tu propia cuenta de Super Admin desde este panel."},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
         try:
             usuario_objetivo = Usuario.objects.get(id=usuario_id)
         except Usuario.DoesNotExist:
-            return Response({"error": "El usuario que intentas eliminar no existe."}, status=status.HTTP_404_NOT_FOUND)
+            return Response({"error": "El usuario especificado no existe."}, status=status.HTTP_404_NOT_FOUND)
 
-        nombre_borrado = usuario_objetivo.nombre_completo
-        email_borrado = usuario_objetivo.email
-        usuario_objetivo.delete()
+        if not usuario_objetivo.is_active:
+            return Response(
+                {"error": "Esta cuenta ya se encuentra desactivada."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
 
-        return Response({
-            "mensaje": f"La cuenta de {nombre_borrado} ({email_borrado}) fue eliminada permanentemente."
-        }, status=status.HTTP_200_OK)
+        usuario_objetivo.is_active = False
+        usuario_objetivo.save(update_fields=['is_active'])
+
+        return Response(
+            {
+                "mensaje": f"La cuenta de {usuario_objetivo.nombre_completo} ({usuario_objetivo.email}) fue desactivada correctamente.",
+                "usuario_id": usuario_objetivo.id,
+                "activo": usuario_objetivo.is_active,
+            },
+            status=status.HTTP_200_OK
+        )

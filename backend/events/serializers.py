@@ -99,6 +99,7 @@ class SuperAdminMacroEventoSerializer(serializers.Serializer):
     fecha_inicio = serializers.DateTimeField(required=False, allow_null=True)
     fecha_fin = serializers.DateTimeField(required=False, allow_null=True)
     subeventos = SubeventoSerializer(many=True, required=False)
+    confirmar_cierre_activas = serializers.BooleanField(required=False, default=False)
 
     def to_internal_value(self, data):
         mutable = data.copy() if hasattr(data, 'copy') else dict(data)
