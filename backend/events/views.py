@@ -556,18 +556,89 @@ class SuperAdminMacroEventoDetailView(APIView):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        # Aplico los cambios únicamente a los campos que fueron enviados en la petición.
+        resumen_cierre = None
+        ahora = timezone.now()
+
+        # Aplico los cambios únicamente a los campos que fueron enviados en la petición
         with transaction.atomic():
-            dificultad_cambio = False
+            evento = MacroEvento.objects.select_for_update().get(id=macro_evento_id)
+            se_finaliza = safe_data.get('estado') == 'finalizado'
+
+            if se_finaliza:
+                hijas_afectadas = list(
+                    evento.actividades.select_for_update().filter(
+                        estado__in=['reclutando', 'publicada', 'en_curso']
+                    )
+                )
+                ids_reclutando = [act.id for act in hijas_afectadas if act.estado == 'reclutando']
+                ids_cursos_activos = [
+                    act.id for act in hijas_afectadas
+                    if act.estado in ('publicada', 'en_curso') and act.tipo == 'Curso'
+                ]
+                ids_presenciales_activos = [
+                    act.id for act in hijas_afectadas
+                    if act.estado in ('publicada', 'en_curso') and act.tipo != 'Curso'
+                ]
+
+                pendientes_por_act = {}
+                if ids_reclutando:
+                    for fila in (
+                        SolicitudExpositor.objects.filter(
+                            actividad_id__in=ids_reclutando,
+                            estado='pendiente',
+                        )
+                        .values('actividad_id')
+                        .annotate(total=Count('id'))
+                    ):
+                        pendientes_por_act[fila['actividad_id']] = fila['total']
+
+                # Candado de confirmación explícita (DEC-039)
+                if hijas_afectadas and not safe_data.get('confirmar_cierre_activas', False):
+                    detalle_afectadas = []
+                    con_fecha_fin_futura = 0
+                    for act in hijas_afectadas:
+                        es_futura = bool(act.fecha_fin and act.fecha_fin > ahora)
+                        if es_futura:
+                            con_fecha_fin_futura += 1
+                        detalle_afectadas.append({
+                            "actividad_id": str(act.id),
+                            "titulo": act.titulo,
+                            "tipo": tipo_para_frontend(act.tipo),
+                            "estado_actual": estado_actividad_para_frontend(act.estado),
+                            "accion_al_confirmar": "cancelado" if act.estado == 'reclutando' else "finalizado",
+                            "fecha_fin": act.fecha_fin,
+                            "fecha_fin_futura": es_futura,
+                            "solicitudes_pendientes_a_rechazar": pendientes_por_act.get(act.id, 0),
+                        })
+
+                    return Response(
+                        {
+                            "error": "Este evento tiene actividades vigentes o en reclutamiento. Envía 'confirmar_cierre_activas: true' para confirmar el cierre selectivo.",
+                            "codigo": "confirmacion_cierre_requerida",
+                            "requiere_confirmacion": True,
+                            "evento_fecha_fin_futura": bool(evento.fecha_fin and evento.fecha_fin > ahora),
+                            "resumen_impacto": {
+                                "total_afectadas": len(detalle_afectadas),
+                                "reclutando_a_cancelar": len(ids_reclutando),
+                                "cursos_a_finalizar": len(ids_cursos_activos),
+                                "presenciales_a_finalizar": len(ids_presenciales_activos),
+                                "con_fecha_fin_futura": con_fecha_fin_futura,
+                                "solicitudes_pendientes_a_rechazar": sum(pendientes_por_act.values()),
+                            },
+                            "actividades_afectadas": detalle_afectadas,
+                        },
+                        status=status.HTTP_409_CONFLICT,
+                    )
+
             if 'titulo' in safe_data:
                 evento.titulo = safe_data['titulo'].strip()
             if 'descripcion' in safe_data:
                 evento.descripcion = safe_data['descripcion'].strip()
             if 'estado' in safe_data:
                 evento.estado = safe_data['estado']
-            if 'dificultad' in safe_data and safe_data['dificultad'] != evento.dificultad:
+            if 'dificultad' in safe_data:
+                # Dificultad en Evento Padre es solo informativa (sin cascada a hijas)
                 evento.dificultad = safe_data['dificultad']
-                dificultad_cambio = True
             if 'fecha_inicio' in safe_data:
                 evento.fecha_inicio = safe_data['fecha_inicio']
             if 'fecha_fin' in safe_data:
@@ -575,15 +646,42 @@ class SuperAdminMacroEventoDetailView(APIView):
 
             evento.save()
 
-            if dificultad_cambio:
-                # Propago la nueva dificultad a todos los subeventos del macroevento.
-                evento.actividades.update(dificultad=evento.dificultad)
+            # Transiciones selectivas al finalizar Evento Padre (DEC-038)
+            if se_finaliza:
+                solicitudes_rechazadas = 0
+                if ids_reclutando:
+                    evento.actividades.filter(id__in=ids_reclutando).update(estado='cancelada')
+                    solicitudes_rechazadas = SolicitudExpositor.objects.filter(
+                        actividad_id__in=ids_reclutando,
+                        estado='pendiente',
+                    ).update(
+                        estado='rechazada',
+                        revisado_por=request.user,
+                        revisado_at=ahora,
+                    )
+                if ids_cursos_activos:
+                    # Cierra el curso; los registros de alumnos en 'cursando' quedan intactos
+                    evento.actividades.filter(id__in=ids_cursos_activos).update(estado='finalizada')
+                if ids_presenciales_activos:
+                    # Cierra inscripciones sin tocar fecha_fin, preservando ventana de +24 h
+                    evento.actividades.filter(id__in=ids_presenciales_activos).update(estado='finalizada')
 
-        return Response({
+                resumen_cierre = {
+                    "reclutando_canceladas": len(ids_reclutando),
+                    "solicitudes_pendientes_rechazadas": solicitudes_rechazadas,
+                    "cursos_finalizados": len(ids_cursos_activos),
+                    "presenciales_finalizados": len(ids_presenciales_activos),
+                }
+
+        respuesta = {
             "mensaje": "Evento actualizado correctamente.",
             "macro_evento_id": str(evento.id),
             "estado": evento.estado,
-        }, status=status.HTTP_200_OK)
+        }
+        if resumen_cierre is not None:
+            respuesta["resumen_cierre"] = resumen_cierre
+
+        return Response(respuesta, status=status.HTTP_200_OK)
 
     # Elimino de manera permanente un Macro Evento específico de la base de datos.
     def delete(self, request, macro_evento_id):
