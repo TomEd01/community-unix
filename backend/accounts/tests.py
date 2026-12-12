@@ -172,7 +172,8 @@ class PerfilYOnboardingTests(AccountsBaseTestCase):
         self.assertEqual(res.status_code, status.HTTP_200_OK)
         ext = Externo.objects.get(usuario=user)
         self.assertTrue(ext.numero_control.startswith('U'))
-        self.assertEqual(len(ext.numero_control), 9)
+        self.assertEqual(len(ext.numero_control), 11)
+        self.assertEqual(ext.estado_integracion, 'en_espera_asignacion')
         self.assertEqual(ext.organizacion, 'Independiente / Autodidacta')
 
     def test_mi_perfil_get_y_patch(self):
