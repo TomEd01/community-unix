@@ -39,9 +39,12 @@ def usuario_tiene_historial_institucional(usuario):
     ):
         return True
 
+    # Valido antes de que se borre fisicamente a un miembro de la comunidad que aparezca un expositor legado
     if hasattr(usuario, 'instructor') and Actividad.objects.filter(instructor=usuario.instructor).exists():
         return True
     if hasattr(usuario, 'alumno') and Actividad.objects.filter(expositor=usuario.alumno).exists():
+        return True
+    if hasattr(usuario, 'externo') and Actividad.objects.filter(expositor_externo=usuario.externo).exists():
         return True
 
     return False
