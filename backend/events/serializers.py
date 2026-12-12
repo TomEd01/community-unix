@@ -5,8 +5,16 @@ from rest_framework import serializers
 MAPA_TIPO_DB = {
     'curso': 'Curso',
     'taller': 'Taller',
-    'foro': 'Exposicion',
-    'exposicion': 'Exposicion',
+    'foro': 'Foro',
+    'exposicion': 'Foro',
+    'exposición': 'Foro',
+}
+
+MAPA_TIPO_FRONT = {
+    'Curso': 'curso',
+    'Taller': 'taller',
+    'Foro': 'foro',
+    'Exposicion': 'foro',
 }
 
 MAPA_ESTADO_ACTIVIDAD_DB = {
@@ -84,12 +92,13 @@ class SubeventoSerializer(serializers.Serializer):
         return attrs
 
 class SuperAdminMacroEventoSerializer(serializers.Serializer):
-    """Valida creación y edición de un Macro Evento (sin estado 'reclutando')."""
+    """Valida creación y edición de un Macro Evento."""
     titulo = serializers.CharField(max_length=160, required=True)
     descripcion = serializers.CharField(required=False, allow_blank=True, default='')
     estado = serializers.ChoiceField(
-        choices=['borrador', 'publicado', 'finalizado', 'archivado'],
-        default='borrador'
+        choices=['borrador', 'reclutando', 'publicado', 'finalizado', 'cancelado'],
+        required=False,
+        default='borrador',
     )
     dificultad = serializers.ChoiceField(
         choices=DIFICULTADES_VALIDAS,
