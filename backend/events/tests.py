@@ -10,11 +10,15 @@ from django.utils import timezone
 from accounts.models import Instructor, Usuario
 from .models import (
     Actividad,
+    ActividadExpositor,
+    ActividadResponsable,
     AsistenciaActividad,
     Folio,
     HistorialXP,
     InscripcionMacro,
+    InvitacionExpositor,
     MacroEvento,
+    Notificacion,
     SolicitudExpositor,
 )
 
@@ -26,11 +30,15 @@ REST_SIN_THROTTLE = {
 MODELOS_NO_GESTIONADOS = [
     MacroEvento,
     Actividad,
+    ActividadResponsable,
+    ActividadExpositor,
     InscripcionMacro,
     SolicitudExpositor,
     AsistenciaActividad,
     HistorialXP,
     Folio,
+    Notificacion,
+    InvitacionExpositor,
 ]
 
 
@@ -106,7 +114,7 @@ class NoBorradoYCierreNoDestructivoTests(APITestCase):
             macro_evento=evento, titulo='Ya Finalizada', tipo='Taller', estado='finalizada', creado_por=self.admin
         )
         hija_canc = Actividad.objects.create(
-            macro_evento=evento, titulo='Ya Cancelada', tipo='Exposicion', estado='cancelada', creado_por=self.admin
+            macro_evento=evento, titulo='Ya Cancelada', tipo='Foro', estado='cancelada', creado_por=self.admin
         )
         hija_borr = Actividad.objects.create(
             macro_evento=evento, titulo='En Borrador', tipo='Curso', estado='borrador', creado_por=self.admin
@@ -144,7 +152,7 @@ class NoBorradoYCierreNoDestructivoTests(APITestCase):
         hija_recl = Actividad.objects.create(
             macro_evento=evento,
             titulo='Foro Reclutando',
-            tipo='Exposicion',
+            tipo='Foro',
             estado='reclutando',
             fecha_fin=ahora + timedelta(days=1),
             creado_por=self.admin,
@@ -217,7 +225,7 @@ class NoBorradoYCierreNoDestructivoTests(APITestCase):
 
         # 4. Reclutando -> cancelada + auto-rechazo solo de pendientes
         hija_recl = Actividad.objects.create(
-            macro_evento=evento, titulo='Foro Abierto', tipo='Exposicion', estado='reclutando', creado_por=self.admin
+            macro_evento=evento, titulo='Foro Abierto', tipo='Foro', estado='reclutando', creado_por=self.admin
         )
         sol_pend = SolicitudExpositor.objects.create(
             actividad=hija_recl,
@@ -256,7 +264,7 @@ class NoBorradoYCierreNoDestructivoTests(APITestCase):
         hija_foro = Actividad.objects.create(
             macro_evento=evento,
             titulo='Foro Seguridad',
-            tipo='Exposicion',
+            tipo='Foro',
             estado='publicada',
             fecha_fin=fecha_fin_taller,
             creado_por=self.admin,
