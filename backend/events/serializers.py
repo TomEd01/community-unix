@@ -33,6 +33,7 @@ TIPOS_ACTIVIDAD_VALIDOS_DB = set(MAPA_TIPO_DB.values())
 ESTADOS_ACTIVIDAD_VALIDOS_DB = set(MAPA_ESTADO_ACTIVIDAD_DB.values())
 # Valores permitidos; los serializadores normalizan la entrada a minúsculas antes de validarla.
 DIFICULTADES_VALIDAS = ('basico', 'intermedio', 'avanzado')
+ESTADOS_MACRO_EVENTO_VALIDOS = ('borrador', 'reclutando', 'publicado', 'finalizado', 'cancelado')
 
 # Comprueba el orden de las fechas cuando ambas están presentes en los datos recibidos.
 def validar_rango_fechas(attrs):
@@ -55,14 +56,28 @@ def normalizar_estado_actividad(valor):
     limpio = valor.strip().lower()
     return MAPA_ESTADO_ACTIVIDAD_DB.get(limpio, limpio)
 
+class ResponsableActividadInputSerializer(serializers.Serializer):
+    """Entrada para asignar responsables (exactamente 1 titular + colaboradores opcionales)."""
+    usuario_id = serializers.IntegerField(required=True, min_value=1)
+    tipo_responsabilidad = serializers.ChoiceField(
+        choices=['titular', 'colaborador'],
+        required=False,
+        default='colaborador',
+    )
+
 class SubeventoSerializer(serializers.Serializer):
     """Misma estructura que una actividad general para crear subeventos junto al Macro Evento."""
-    titulo = serializers.CharField(max_length=160, required=True)
+    titulo = serializers.CharField(max_length=180, required=True)
     descripcion = serializers.CharField(required=False, allow_blank=True, default='')
-    tipo = serializers.ChoiceField(choices=['Curso', 'Exposicion', 'Taller'], default='Taller')
+    tipo = serializers.ChoiceField(choices=['Curso', 'Foro', 'Taller'], default='Taller')
     estado = serializers.ChoiceField(
         choices=['borrador', 'reclutando', 'publicada', 'en_curso', 'finalizada', 'cancelada'],
         required=False
+    )
+    dificultad = serializers.ChoiceField(
+        choices=DIFICULTADES_VALIDAS,
+        required=False,
+        default='basico'
     )
     fecha_inicio = serializers.DateTimeField(required=False, allow_null=True)
     fecha_fin = serializers.DateTimeField(required=False, allow_null=True)
@@ -73,7 +88,13 @@ class SubeventoSerializer(serializers.Serializer):
     cupo_ilimitado = serializers.BooleanField(required=False, default=False)
     cupo_maximo = serializers.IntegerField(required=False, allow_null=True, min_value=1, default=30)
     instructor_id = serializers.IntegerField(required=False, allow_null=True)
+    instructor_respaldo_id = serializers.IntegerField(required=False, allow_null=True)
+    responsables = ResponsableActividadInputSerializer(many=True, required=False)
     puntos_xp = serializers.IntegerField(required=False, min_value=1, default=10)
+    pin_asistencia = serializers.CharField(max_length=6, required=False, allow_blank=True, allow_null=True)
+    contenido_bloques = serializers.ListField(
+        child=serializers.DictField(), required=False, default=list
+    )
 
     def to_internal_value(self, data):
         mutable = data.copy() if hasattr(data, 'copy') else dict(data)
@@ -81,6 +102,8 @@ class SubeventoSerializer(serializers.Serializer):
             mutable['tipo'] = normalizar_tipo_actividad(mutable['tipo'])
         if 'estado' in mutable:
             mutable['estado'] = normalizar_estado_actividad(mutable['estado'])
+        if 'dificultad' in mutable and isinstance(mutable['dificultad'], str):
+            mutable['dificultad'] = mutable['dificultad'].strip().lower()
         return super().to_internal_value(mutable)
 
     def validate(self, attrs):
@@ -88,12 +111,13 @@ class SubeventoSerializer(serializers.Serializer):
             raise serializers.ValidationError({
                 "estado": "Los cursos no pueden tener estado 'reclutando'."
             })
-        validar_rango_fechas(attrs)
+        if attrs.get('tipo') != 'Curso':
+            validar_rango_fechas(attrs)
         return attrs
 
 class SuperAdminMacroEventoSerializer(serializers.Serializer):
     """Valida creación y edición de un Macro Evento."""
-    titulo = serializers.CharField(max_length=160, required=True)
+    titulo = serializers.CharField(max_length=180, required=True)
     descripcion = serializers.CharField(required=False, allow_blank=True, default='')
     estado = serializers.ChoiceField(
         choices=['borrador', 'reclutando', 'publicado', 'finalizado', 'cancelado'],
@@ -105,6 +129,7 @@ class SuperAdminMacroEventoSerializer(serializers.Serializer):
         required=False,
         default='basico'
     )
+    lugar = serializers.CharField(max_length=180, required=False, allow_blank=True, allow_null=True)
     fecha_inicio = serializers.DateTimeField(required=False, allow_null=True)
     fecha_fin = serializers.DateTimeField(required=False, allow_null=True)
     subeventos = SubeventoSerializer(many=True, required=False)
@@ -124,9 +149,9 @@ class SuperAdminMacroEventoSerializer(serializers.Serializer):
 class SuperAdminActividadSerializer(serializers.Serializer):
     """Valida creación y edición de Cursos, Talleres, Foros y Subeventos."""
     macro_evento_id = serializers.UUIDField(required=False, allow_null=True)
-    titulo = serializers.CharField(max_length=160, required=True)
+    titulo = serializers.CharField(max_length=180, required=True)
     descripcion = serializers.CharField(required=False, allow_blank=True, default='')
-    tipo = serializers.ChoiceField(choices=['Curso', 'Exposicion', 'Taller'], required=True)
+    tipo = serializers.ChoiceField(choices=['Curso', 'Foro', 'Taller'], required=True)
     estado = serializers.ChoiceField(
         choices=['borrador', 'reclutando', 'publicada', 'en_curso', 'finalizada', 'cancelada'],
         default='borrador'
@@ -146,6 +171,8 @@ class SuperAdminActividadSerializer(serializers.Serializer):
     radio_geocerca_m = serializers.IntegerField(required=False, min_value=5, max_value=1000, default=50)
     # Solo profesores pueden asignarse como Encargados desde esta interfaz
     instructor_id = serializers.IntegerField(required=False, allow_null=True)
+    instructor_respaldo_id = serializers.IntegerField(required=False, allow_null=True)
+    responsables = ResponsableActividadInputSerializer(many=True, required=False)
     puntos_xp = serializers.IntegerField(required=False, min_value=1, default=10)
     pin_asistencia = serializers.CharField(max_length=6, required=False, allow_blank=True, allow_null=True)
     contenido_bloques = serializers.ListField(
@@ -209,3 +236,7 @@ class RevisarSolicitudExpositorSerializer(serializers.Serializer):
         elif 'accion' in mutable and isinstance(mutable['accion'], str):
             mutable['accion'] = mutable['accion'].strip().lower()
         return super().to_internal_value(mutable)
+
+class AsignarExpositorManualSerializer(serializers.Serializer):
+    """Valida el alta manual auditable de un expositor (Alumno o Externo) por error humano o último momento."""
+    usuario_id = serializers.IntegerField(required=True, min_value=1)
