@@ -10,6 +10,7 @@ class MacroEvento(models.Model):
     descripcion = models.TextField(blank=True, default='')
     estado = models.CharField(max_length=30, default='borrador')  # borrador, reclutando, publicado
     dificultad = models.CharField(max_length=20, default='basico') #Se agrega dificultad basico
+    lugar = models.CharField(max_length=180, null=True, blank=True) # Se agrega la ubicación unicamente informativa
     fecha_inicio = models.DateTimeField(null=True, blank=True)
     fecha_fin = models.DateTimeField(null=True, blank=True)
     creado_por = models.ForeignKey(
@@ -48,6 +49,10 @@ class Actividad(models.Model):
     # Llaves foráneas exactas hacia accounts_instructor y accounts_alumno según base de datos
     instructor = models.ForeignKey(
         Instructor, on_delete=models.RESTRICT, null=True, blank=True, db_column='instructor_id', related_name='actividades_titular'
+    )
+    instructor_respaldo = models.ForeignKey(
+        Instructor, on_delete=models.RESTRICT, null=True, blank=True,
+        db_column='instructor_respaldo_id', related_name='actividades_respaldo'
     )
     expositor = models.ForeignKey(
         Alumno, on_delete=models.RESTRICT, null=True, blank=True, db_column='expositor_id', related_name='actividades_expositor'
@@ -178,3 +183,110 @@ class Folio(models.Model):
     class Meta:
         managed = False
         db_table = 'folios'
+
+class ActividadResponsable(models.Model):
+    id = models.BigAutoField(primary_key=True)
+    actividad = models.ForeignKey(
+        Actividad, on_delete=models.RESTRICT, db_column='actividad_id', related_name='responsables'
+    )
+    usuario = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.RESTRICT, db_column='usuario_id', related_name='actividades_responsable'
+    )
+    tipo_responsabilidad = models.CharField(max_length=20)  # titular, colaborador
+    asignado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.RESTRICT, db_column='asignado_por', related_name='responsables_asignados'
+    )
+    asignado_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        managed = False
+        db_table = 'actividad_responsables'
+        unique_together = ('actividad', 'usuario')
+
+class ActividadExpositor(models.Model):
+    id = models.BigAutoField(primary_key=True)
+    actividad = models.ForeignKey(
+        Actividad, on_delete=models.RESTRICT, db_column='actividad_id', related_name='expositores_asignados'
+    )
+    usuario = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.RESTRICT, db_column='usuario_id', related_name='exposiciones_asignadas'
+    )
+    origen = models.CharField(max_length=20)  # solicitud, manual, invitacion
+    solicitud = models.OneToOneField(
+        SolicitudExpositor, on_delete=models.RESTRICT, null=True, blank=True,
+        db_column='solicitud_id', related_name='asignacion_expositor'
+    )
+    asignado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.RESTRICT, null=True, blank=True,
+        db_column='asignado_por', related_name='expositores_asignados_por_mi'
+    )
+    asignado_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        managed = False
+        db_table = 'actividad_expositores'
+        unique_together = ('actividad', 'usuario')
+
+
+class Notificacion(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    usuario = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.RESTRICT, db_column='usuario_id', related_name='notificaciones'
+    )
+    tipo = models.CharField(max_length=50)
+    titulo = models.CharField(max_length=255)
+    mensaje = models.TextField()
+    leida = models.BooleanField(default=False)
+    fecha_creacion = models.DateTimeField(auto_now_add=True)
+    actividad = models.ForeignKey(
+        Actividad, on_delete=models.RESTRICT, null=True, blank=True,
+        db_column='actividad_id', related_name='notificaciones'
+    )
+    macro_evento = models.ForeignKey(
+        MacroEvento, on_delete=models.RESTRICT, null=True, blank=True,
+        db_column='macro_evento_id', related_name='notificaciones'
+    )
+    clave_idempotencia = models.CharField(max_length=160, null=True, blank=True, unique=True)
+
+    class Meta:
+        managed = False
+        db_table = 'notificaciones'
+
+
+class InvitacionExpositor(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    actividad = models.ForeignKey(
+        Actividad, on_delete=models.RESTRICT, db_column='actividad_id', related_name='invitaciones_expositor'
+    )
+    token_hash = models.CharField(max_length=64, unique=True)
+    estado = models.CharField(max_length=20, default='pendiente')
+    usuario_invitado = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.RESTRICT, null=True, blank=True,
+        db_column='usuario_invitado_id', related_name='invitaciones_recibidas'
+    )
+    usuario_reclamante = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.RESTRICT, null=True, blank=True,
+        db_column='usuario_reclamante_id', related_name='invitaciones_reclamadas'
+    )
+    primer_acceso_at = models.DateTimeField(null=True, blank=True)
+    consumido_at = models.DateTimeField(null=True, blank=True)
+    solicitud = models.OneToOneField(
+        SolicitudExpositor, on_delete=models.RESTRICT, null=True, blank=True,
+        db_column='solicitud_id', related_name='invitacion_origen'
+    )
+    expires_at = models.DateTimeField()
+    revocado_at = models.DateTimeField(null=True, blank=True)
+    revocado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.RESTRICT, null=True, blank=True,
+        db_column='revocado_por', related_name='invitaciones_revocadas'
+    )
+    motivo_revocacion = models.CharField(max_length=240, null=True, blank=True)
+    creado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.RESTRICT, db_column='creado_por', related_name='invitaciones_creadas'
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        managed = False
+        db_table = 'invitaciones_expositor'
