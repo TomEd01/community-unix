@@ -72,7 +72,7 @@ class NoBorradoYCierreNoDestructivoTests(APITestCase):
             creado_por=self.admin,
         )
 
-        res = self.client.delete(f'/superadmin/macro-eventos/{evento.id}/')
+        res = self.client.delete(f'/api/superadmin/macro-eventos/{evento.id}/')
         self.assertEqual(res.status_code, status.HTTP_200_OK)
         self.assertEqual(res.data['estado'], 'cancelado')
 
@@ -80,7 +80,7 @@ class NoBorradoYCierreNoDestructivoTests(APITestCase):
         self.assertEqual(evento.estado, 'cancelado')
 
         # Intentar cancelar de nuevo o editar un cancelado queda bloqueado
-        res_dup = self.client.delete(f'/superadmin/macro-eventos/{evento.id}/')
+        res_dup = self.client.delete(f'/api/superadmin/macro-eventos/{evento.id}/')
         self.assertEqual(res_dup.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_delete_actividad_cancela_logicamente_sin_borrar(self):
@@ -93,7 +93,7 @@ class NoBorradoYCierreNoDestructivoTests(APITestCase):
             creado_por=self.admin,
         )
 
-        res = self.client.delete(f'/superadmin/actividades/{act.id}/')
+        res = self.client.delete(f'/api/superadmin/actividades/{act.id}/')
         self.assertEqual(res.status_code, status.HTTP_200_OK)
         self.assertEqual(res.data['estado'], 'cancelado')
 
@@ -113,7 +113,7 @@ class NoBorradoYCierreNoDestructivoTests(APITestCase):
         )
 
         res = self.client.patch(
-            f'/superadmin/macro-eventos/{evento.id}/',
+            f'/api/superadmin/macro-eventos/{evento.id}/',
             {'estado': 'finalizado'},
             format='json',
         )
@@ -165,7 +165,7 @@ class NoBorradoYCierreNoDestructivoTests(APITestCase):
         )
 
         res = self.client.patch(
-            f'/superadmin/macro-eventos/{evento.id}/',
+            f'/api/superadmin/macro-eventos/{evento.id}/',
             {'estado': 'finalizado'},
             format='json',
         )
@@ -263,7 +263,7 @@ class NoBorradoYCierreNoDestructivoTests(APITestCase):
         )
 
         res = self.client.patch(
-            f'/superadmin/macro-eventos/{evento.id}/',
+            f'/api/superadmin/macro-eventos/{evento.id}/',
             {'estado': 'finalizado', 'confirmar_cierre_activas': True},
             format='json',
         )
@@ -294,3 +294,14 @@ class NoBorradoYCierreNoDestructivoTests(APITestCase):
         self.assertEqual(hija_taller.fecha_fin, fecha_fin_taller)
         self.assertEqual(hija_foro.estado, 'finalizada')
         self.assertEqual(hija_foro.fecha_fin, fecha_fin_taller)
+
+    def test_prefijo_unificado_api_en_rutas_events(self):
+        # La ruta antigua sin /api/ ya no debe existir
+        res_old = self.client.get('/actividades/')
+        self.assertEqual(res_old.status_code, status.HTTP_404_NOT_FOUND)
+
+        # Las nuevas rutas bajo /api/ responden correctamente
+        res_act = self.client.get('/api/actividades/')
+        res_ev = self.client.get('/api/eventos/')
+        self.assertEqual(res_act.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_ev.status_code, status.HTTP_200_OK)
