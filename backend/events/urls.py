@@ -13,6 +13,7 @@ from .views import (
     MisSolicitudesExpositorView,
     GestionSolicitudesActividadView,
     RevisarSolicitudExpositorView,
+    AsignarExpositorManualView
 )
 
 urlpatterns = [
@@ -34,4 +35,5 @@ urlpatterns = [
     path('mis-solicitudes/', MisSolicitudesExpositorView.as_view(), name='mis-solicitudes-expositor'),
     path('actividades/<uuid:actividad_id>/solicitudes/', GestionSolicitudesActividadView.as_view(), name='gestion-solicitudes-actividad'),
     path('solicitudes/<uuid:solicitud_id>/revisar/', RevisarSolicitudExpositorView.as_view(), name='revisar-solicitud-expositor'),
+    path('actividades/<uuid:actividad_id>/expositores/', AsignarExpositorManualView.as_view(), name='asignar-expositor-manual'),
 ]
