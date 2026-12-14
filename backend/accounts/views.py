@@ -14,7 +14,7 @@ from .serializers import GoogleAuthSerializer, CompletarPerfilSerializer, Perfil
 from .models import Usuario, Alumno, Instructor, Externo, HorarioClase, VinculoAlumno
 from .permissions import EsSuperAdmin
 from events.niveles import obtener_resumen_nivel_usuario
-from events.models import Actividad, AsistenciaActividad, Folio, HistorialXP, InscripcionMacro, MacroEvento, SolicitudExpositor
+from events.models import Actividad, ActividadExpositor, ActividadResponsable, AsistenciaActividad, Folio, HistorialXP, InscripcionMacro, InvitacionExpositor, MacroEvento, Notificacion, SolicitudExpositor
 #Libreria para crear un JSON Web Token (JWT)
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenRefreshView
@@ -39,11 +39,30 @@ def usuario_tiene_historial_institucional(usuario):
     ):
         return True
 
+    # Valido antes de que se borre fisicamente a un miembro de la comunidad que aparezca un expositor legado
     if hasattr(usuario, 'instructor') and Actividad.objects.filter(instructor=usuario.instructor).exists():
         return True
     if hasattr(usuario, 'alumno') and Actividad.objects.filter(expositor=usuario.alumno).exists():
         return True
+    if hasattr(usuario, 'externo') and Actividad.objects.filter(expositor_externo=usuario.externo).exists():
+        return True
 
+    if (
+        ActividadResponsable.objects.filter(Q(usuario=usuario) | Q(asignado_por=usuario)).exists()
+        or ActividadExpositor.objects.filter(Q(usuario=usuario) | Q(asignado_por=usuario)).exists()
+        or Notificacion.objects.filter(usuario=usuario).exists()
+        or InvitacionExpositor.objects.filter(
+            Q(usuario_invitado=usuario)
+            | Q(usuario_reclamante=usuario)
+            | Q(creado_por=usuario)
+            | Q(revocado_por=usuario)
+        ).exists()
+    ):
+        return True
+
+    if hasattr(usuario, 'instructor') and Actividad.objects.filter(instructor_respaldo=usuario.instructor).exists():
+        return True
+    
     return False
 
 class GoogleLoginView(generics.CreateAPIView):

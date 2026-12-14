@@ -97,28 +97,26 @@ def evaluar_elegibilidad_actividad(actividad, usuario, inscritos_actuales, resum
 
 
 def evaluar_elegibilidad_macro_evento(evento, usuario, resumen_nivel=None, ya_inscrito=False):
-    """Evalúo si el usuario puede inscribirse al macroevento y devuelvo el motivo si debo bloquearlo."""
+    """
+    Devuelve (puede_inscribirse, motivo_bloqueo) para inscribirse a un Macro Evento.
+    - DEC-029: la dificultad del Evento Padre es solo informativa (no bloquea por XP).
+    - DEC-040: en 'reclutando' solo se descubren convocatorias; la inscripción abre en 'publicado'.
+    """
     if ya_inscrito:
         return False, "Ya estás inscrito en este evento."
 
     if evento.estado == 'borrador':
         return False, "Este evento aún está en borrador y no admite inscripciones."
-    if evento.estado in ('finalizado', 'archivado'):
+    if evento.estado == 'reclutando':
+        return False, "Este evento está en convocatoria de expositores; la inscripción general abrirá al publicarse."
+    if evento.estado == 'finalizado':
         return False, "Este evento ya finalizó."
+    if evento.estado == 'cancelado':
+        return False, "Este evento fue cancelado."
     if evento.estado != 'publicado':
         return False, "Este evento no admite inscripciones en este momento."
 
     if evento.fecha_fin and timezone.now() > evento.fecha_fin:
         return False, "La fecha límite de este evento ya venció."
-
-    nivel = resumen_nivel or obtener_resumen_nivel_usuario(usuario)
-    info_dif = obtener_info_dificultad(getattr(evento, 'dificultad', 'basico'))
-
-    if not nivel['bypass_dificultad'] and nivel['xp_total'] < info_dif['xp_minimo_requerido']:
-        return (
-            False,
-            f"Necesitas al menos {info_dif['xp_minimo_requerido']} XP "
-            f"(nivel {info_dif['dificultad_etiqueta']}) para inscribirte a este evento."
-        )
 
     return True, None

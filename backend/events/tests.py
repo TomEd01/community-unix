@@ -7,14 +7,18 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from datetime import timedelta
 from django.utils import timezone
 
-from accounts.models import Instructor, Usuario
+from accounts.models import Instructor, Usuario, Alumno, Externo
 from .models import (
     Actividad,
+    ActividadExpositor,
+    ActividadResponsable,
     AsistenciaActividad,
     Folio,
     HistorialXP,
     InscripcionMacro,
+    InvitacionExpositor,
     MacroEvento,
+    Notificacion,
     SolicitudExpositor,
 )
 
@@ -26,11 +30,15 @@ REST_SIN_THROTTLE = {
 MODELOS_NO_GESTIONADOS = [
     MacroEvento,
     Actividad,
+    ActividadResponsable,
+    ActividadExpositor,
     InscripcionMacro,
     SolicitudExpositor,
     AsistenciaActividad,
     HistorialXP,
     Folio,
+    Notificacion,
+    InvitacionExpositor,
 ]
 
 
@@ -72,7 +80,7 @@ class NoBorradoYCierreNoDestructivoTests(APITestCase):
             creado_por=self.admin,
         )
 
-        res = self.client.delete(f'/superadmin/macro-eventos/{evento.id}/')
+        res = self.client.delete(f'/api/superadmin/macro-eventos/{evento.id}/')
         self.assertEqual(res.status_code, status.HTTP_200_OK)
         self.assertEqual(res.data['estado'], 'cancelado')
 
@@ -80,7 +88,7 @@ class NoBorradoYCierreNoDestructivoTests(APITestCase):
         self.assertEqual(evento.estado, 'cancelado')
 
         # Intentar cancelar de nuevo o editar un cancelado queda bloqueado
-        res_dup = self.client.delete(f'/superadmin/macro-eventos/{evento.id}/')
+        res_dup = self.client.delete(f'/api/superadmin/macro-eventos/{evento.id}/')
         self.assertEqual(res_dup.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_delete_actividad_cancela_logicamente_sin_borrar(self):
@@ -93,7 +101,7 @@ class NoBorradoYCierreNoDestructivoTests(APITestCase):
             creado_por=self.admin,
         )
 
-        res = self.client.delete(f'/superadmin/actividades/{act.id}/')
+        res = self.client.delete(f'/api/superadmin/actividades/{act.id}/')
         self.assertEqual(res.status_code, status.HTTP_200_OK)
         self.assertEqual(res.data['estado'], 'cancelado')
 
@@ -106,14 +114,14 @@ class NoBorradoYCierreNoDestructivoTests(APITestCase):
             macro_evento=evento, titulo='Ya Finalizada', tipo='Taller', estado='finalizada', creado_por=self.admin
         )
         hija_canc = Actividad.objects.create(
-            macro_evento=evento, titulo='Ya Cancelada', tipo='Exposicion', estado='cancelada', creado_por=self.admin
+            macro_evento=evento, titulo='Ya Cancelada', tipo='Foro', estado='cancelada', creado_por=self.admin
         )
         hija_borr = Actividad.objects.create(
             macro_evento=evento, titulo='En Borrador', tipo='Curso', estado='borrador', creado_por=self.admin
         )
 
         res = self.client.patch(
-            f'/superadmin/macro-eventos/{evento.id}/',
+            f'/api/superadmin/macro-eventos/{evento.id}/',
             {'estado': 'finalizado'},
             format='json',
         )
@@ -144,7 +152,7 @@ class NoBorradoYCierreNoDestructivoTests(APITestCase):
         hija_recl = Actividad.objects.create(
             macro_evento=evento,
             titulo='Foro Reclutando',
-            tipo='Exposicion',
+            tipo='Foro',
             estado='reclutando',
             fecha_fin=ahora + timedelta(days=1),
             creado_por=self.admin,
@@ -165,7 +173,7 @@ class NoBorradoYCierreNoDestructivoTests(APITestCase):
         )
 
         res = self.client.patch(
-            f'/superadmin/macro-eventos/{evento.id}/',
+            f'/api/superadmin/macro-eventos/{evento.id}/',
             {'estado': 'finalizado'},
             format='json',
         )
@@ -217,7 +225,7 @@ class NoBorradoYCierreNoDestructivoTests(APITestCase):
 
         # 4. Reclutando -> cancelada + auto-rechazo solo de pendientes
         hija_recl = Actividad.objects.create(
-            macro_evento=evento, titulo='Foro Abierto', tipo='Exposicion', estado='reclutando', creado_por=self.admin
+            macro_evento=evento, titulo='Foro Abierto', tipo='Foro', estado='reclutando', creado_por=self.admin
         )
         sol_pend = SolicitudExpositor.objects.create(
             actividad=hija_recl,
@@ -256,14 +264,14 @@ class NoBorradoYCierreNoDestructivoTests(APITestCase):
         hija_foro = Actividad.objects.create(
             macro_evento=evento,
             titulo='Foro Seguridad',
-            tipo='Exposicion',
+            tipo='Foro',
             estado='publicada',
             fecha_fin=fecha_fin_taller,
             creado_por=self.admin,
         )
 
         res = self.client.patch(
-            f'/superadmin/macro-eventos/{evento.id}/',
+            f'/api/superadmin/macro-eventos/{evento.id}/',
             {'estado': 'finalizado', 'confirmar_cierre_activas': True},
             format='json',
         )
@@ -294,3 +302,315 @@ class NoBorradoYCierreNoDestructivoTests(APITestCase):
         self.assertEqual(hija_taller.fecha_fin, fecha_fin_taller)
         self.assertEqual(hija_foro.estado, 'finalizada')
         self.assertEqual(hija_foro.fecha_fin, fecha_fin_taller)
+
+    def test_prefijo_unificado_api_en_rutas_events(self):
+        # La ruta antigua sin /api/ ya no debe existir
+        res_old = self.client.get('/actividades/')
+        self.assertEqual(res_old.status_code, status.HTTP_404_NOT_FOUND)
+
+        # Las nuevas rutas bajo /api/ responden correctamente
+        res_act = self.client.get('/api/actividades/')
+        res_ev = self.client.get('/api/eventos/')
+        self.assertEqual(res_act.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_ev.status_code, status.HTTP_200_OK)
+
+@override_settings(REST_FRAMEWORK=REST_SIN_THROTTLE)
+class BE03ContratosEventosYConvocatoriaTests(APITestCase):
+    @classmethod
+    def setUpClass(cls):
+        asegurar_tablas_events_en_memoria()
+        super().setUpClass()
+
+    def setUp(self):
+        self.admin = Usuario.objects.create_user(email='admin.be03@cancun.tecnm.mx', nombre_completo='Admin BE03')
+        self.admin.rol = 'Instructor'
+        self.admin.is_superuser = True
+        self.admin.save()
+        self.inst_admin = Instructor.objects.create(
+            usuario=self.admin, numero_control='INS-A03', procedencia='ITC',
+            departamento='Sistemas', especialidad='UNIX', grado_academico='Maestría',
+        )
+
+        self.profe_user = Usuario.objects.create_user(email='profe.be03@cancun.tecnm.mx', nombre_completo='Profe Responsable')
+        self.profe_user.rol = 'Instructor'
+        self.profe_user.save()
+        self.profe = Instructor.objects.create(
+            usuario=self.profe_user, numero_control='INS-P03', procedencia='ITC',
+            departamento='Sistemas', especialidad='Redes', grado_academico='Maestría',
+        )
+
+        self.otro_profe_user = Usuario.objects.create_user(email='otro.be03@cancun.tecnm.mx', nombre_completo='Otro Profe')
+        self.otro_profe_user.rol = 'Instructor'
+        self.otro_profe_user.save()
+        Instructor.objects.create(
+            usuario=self.otro_profe_user, numero_control='INS-O03', procedencia='ITC',
+            departamento='Sistemas', especialidad='BD', grado_academico='Licenciatura',
+        )
+
+        self.alumno_user = Usuario.objects.create_user(email='al.be03@cancun.tecnm.mx', nombre_completo='Alumno Titular')
+        self.alumno_user.rol = 'Alumno'
+        self.alumno_user.save()
+        Alumno.objects.create(usuario=self.alumno_user, numero_control='21530301', procedencia='ITC')
+
+        self.externo_user = Usuario.objects.create_user(email='ext.be03@empresa.com', nombre_completo='Externo Invitado')
+        self.externo_user.rol = 'Externo'
+        self.externo_user.save()
+        Externo.objects.create(usuario=self.externo_user, tipo_experiencia='Trabajo en el sector', organizacion='Tech')
+
+    def autenticar(self, user):
+        refresh = RefreshToken.for_user(user)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {refresh.access_token}')
+
+    def test_rango_fechas_hija_y_bloqueo_al_acortar_padre_dec_039(self):
+        ahora = timezone.now()
+        self.autenticar(self.admin)
+
+        res_ev = self.client.post(
+            '/api/superadmin/macro-eventos/',
+            {
+                'titulo': 'Semana Sistemas 2026',
+                'lugar': 'Campus ITC',
+                'estado': 'borrador',
+                'dificultad': 'avanzado',
+                'fecha_inicio': (ahora + timedelta(days=5)).isoformat(),
+                'fecha_fin': (ahora + timedelta(days=10)).isoformat(),
+            },
+            format='json',
+        )
+        self.assertEqual(res_ev.status_code, status.HTTP_201_CREATED)
+        ev_id = res_ev.data['macro_evento_id']
+
+        # Hija fuera de rango (inicia antes que el padre) -> 400
+        res_bad = self.client.post(
+            '/api/superadmin/actividades/',
+            {
+                'macro_evento_id': ev_id,
+                'titulo': 'Foro Temprano',
+                'tipo': 'foro',
+                'dificultad': 'basico',
+                'fecha_inicio': (ahora + timedelta(days=2)).isoformat(),
+                'fecha_fin': (ahora + timedelta(days=6)).isoformat(),
+                'instructor_respaldo_id': self.profe.id,
+            },
+            format='json',
+        )
+        self.assertEqual(res_bad.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(res_bad.data['codigo'], 'fecha_hija_fuera_de_rango')
+
+        # Hija dentro de rango con dificultad propia ('basico' aunque padre sea 'avanzado') -> 201
+        res_ok = self.client.post(
+            '/api/superadmin/actividades/',
+            {
+                'macro_evento_id': ev_id,
+                'titulo': 'Foro Linux',
+                'tipo': 'foro',
+                'estado': 'borrador',
+                'dificultad': 'basico',
+                'pin_asistencia': '482910',
+                'fecha_inicio': (ahora + timedelta(days=6)).isoformat(),
+                'fecha_fin': (ahora + timedelta(days=8)).isoformat(),
+                'instructor_respaldo_id': self.profe.id,
+                'responsables': [
+                    {'usuario_id': self.alumno_user.id, 'tipo_responsabilidad': 'titular'},
+                    {'usuario_id': self.profe_user.id, 'tipo_responsabilidad': 'colaborador'},
+                ],
+            },
+            format='json',
+        )
+        self.assertEqual(res_ok.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res_ok.data['actividad']['tipo'], 'foro')
+        self.assertEqual(res_ok.data['actividad']['dificultad'], 'basico')
+        self.assertEqual(len(res_ok.data['actividad']['responsables']), 2)
+
+        # Acortar fecha_fin del Evento Padre dejando la hija fuera -> 400
+        res_acortar = self.client.patch(
+            f'/api/superadmin/macro-eventos/{ev_id}/',
+            {'fecha_fin': (ahora + timedelta(days=7)).isoformat()},
+            format='json',
+        )
+        self.assertEqual(res_acortar.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(res_acortar.data['codigo'], 'fechas_hijas_fuera_de_rango')
+
+    def test_visibilidad_borrador_para_instructor_y_pin_por_rol(self):
+        evento = MacroEvento.objects.create(
+            titulo='Evento Borrador', lugar='Auditorio', estado='borrador', creado_por=self.admin
+        )
+        act_borr = Actividad.objects.create(
+            macro_evento=evento,
+            titulo='Taller Privado Profe',
+            tipo='Taller',
+            estado='borrador',
+            pin_asistencia='991122',
+            instructor=self.profe,
+            instructor_respaldo=self.profe,
+            creado_por=self.admin,
+        )
+        ActividadResponsable.objects.create(
+            actividad=act_borr, usuario=self.profe_user, tipo_responsabilidad='titular', asignado_por=self.admin
+        )
+        ActividadExpositor.objects.create(
+            actividad=act_borr, usuario=self.alumno_user, origen='manual', asignado_por=self.admin
+        )
+
+        # Otro instructor puede ver el contenedor en borrador (FR-024), pero NO abrir el borrador ajeno
+        self.autenticar(self.otro_profe_user)
+        res_ev = self.client.get(f'/api/eventos/{evento.id}/')
+        self.assertEqual(res_ev.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_ev.data['lugar'], 'Auditorio')
+        self.assertEqual(res_ev.data['subeventos'], [])
+        res_act_ajena = self.client.get(f'/api/actividades/{act_borr.id}/')
+        self.assertEqual(res_act_ajena.status_code, status.HTTP_404_NOT_FOUND)
+
+        # Expositor aprobado SÍ ve la actividad y su pin_asistencia (FR-081)
+        self.autenticar(self.alumno_user)
+        res_exp = self.client.get(f'/api/actividades/{act_borr.id}/')
+        self.assertEqual(res_exp.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_exp.data['pin_asistencia'], '991122')
+
+        # Alumno regular en actividad publicada NO recibe pin_asistencia
+        act_borr.estado = 'publicada'
+        act_borr.save(update_fields=['estado'])
+        otro_al = Usuario.objects.create_user(email='reg.be03@cancun.tecnm.mx', nombre_completo='Alumno Regular')
+        otro_al.rol = 'Alumno'
+        otro_al.save()
+        Alumno.objects.create(usuario=otro_al, numero_control='21530399', procedencia='ITC')
+
+        self.autenticar(otro_al)
+        res_reg = self.client.get(f'/api/actividades/{act_borr.id}/')
+        self.assertEqual(res_reg.status_code, status.HTTP_200_OK)
+        self.assertNotIn('pin_asistencia', res_reg.data)
+
+    def test_cupo_10_auto_rechaza_sin_regresar_a_borrador_y_publicar_rechaza_pendientes(self):
+        evento = MacroEvento.objects.create(titulo='Convocatoria', estado='reclutando', creado_por=self.admin)
+        foro = Actividad.objects.create(
+            macro_evento=evento,
+            titulo='Foro Cloud',
+            tipo='Foro',
+            estado='reclutando',
+            instructor=self.profe,
+            instructor_respaldo=self.profe,
+            creado_por=self.admin,
+        )
+        ActividadResponsable.objects.create(
+            actividad=foro, usuario=self.profe_user, tipo_responsabilidad='titular', asignado_por=self.admin
+        )
+
+        # Crear 11 postulantes
+        solicitudes = []
+        for i in range(11):
+            u = Usuario.objects.create_user(email=f'exp{i}@cancun.tecnm.mx', nombre_completo=f'Expositor {i}')
+            u.rol = 'Alumno'
+            u.save()
+            Alumno.objects.create(usuario=u, numero_control=f'215310{i:02d}', procedencia='ITC')
+            sol = SolicitudExpositor.objects.create(
+                actividad=foro,
+                usuario=u,
+                tema_propuesto=f'Tema {i}',
+                objetivo_platica=f'Objetivo {i}',
+                estado='pendiente',
+            )
+            solicitudes.append(sol)
+
+        # El instructor responsable aprueba 10 solicitudes
+        self.autenticar(self.profe_user)
+        for i in range(10):
+            res = self.client.patch(f'/api/solicitudes/{solicitudes[i].id}/revisar/', {'accion': 'aprobar'}, format='json')
+            self.assertEqual(res.status_code, status.HTTP_200_OK)
+
+        # Al cupo #10: la #11 se rechaza automáticamente con notificación y el foro SIGUE en 'reclutando' (DEC-018)
+        foro.refresh_from_db()
+        solicitudes[10].refresh_from_db()
+        self.assertEqual(foro.estado, 'reclutando')
+        self.assertEqual(ActividadExpositor.objects.filter(actividad=foro).count(), 10)
+        self.assertEqual(solicitudes[10].estado, 'rechazada')
+        self.assertTrue(
+            Notificacion.objects.filter(usuario=solicitudes[10].usuario, tipo='solicitud_rechazada').exists()
+        )
+
+        # Al publicar otra actividad en reclutando, las pendientes restantes se rechazan automáticamente (DEC-017)
+        taller = Actividad.objects.create(
+            macro_evento=evento,
+            titulo='Taller CI/CD',
+            tipo='Taller',
+            estado='reclutando',
+            instructor=self.profe,
+            instructor_respaldo=self.profe,
+            creado_por=self.admin,
+        )
+        sol_pend = SolicitudExpositor.objects.create(
+            actividad=taller,
+            usuario=self.alumno_user,
+            tema_propuesto='GitHub Actions',
+            objetivo_platica='Pipelines',
+            estado='pendiente',
+        )
+        self.autenticar(self.admin)
+        res_pub = self.client.patch(f'/api/superadmin/actividades/{taller.id}/', {'estado': 'publicado'}, format='json')
+        self.assertEqual(res_pub.status_code, status.HTTP_200_OK)
+        sol_pend.refresh_from_db()
+        self.assertEqual(sol_pend.estado, 'rechazada')
+
+    def test_publicacion_parcial_bloqueo_repostulacion_y_asignacion_manual(self):
+        # Evento Padre PUBLICADO + Foro hijo RECLUTANDO (DEC-040)
+        evento = MacroEvento.objects.create(titulo='Semana Parcial', estado='publicado', creado_por=self.admin)
+        foro = Actividad.objects.create(
+            macro_evento=evento,
+            titulo='Foro Parcial',
+            tipo='Foro',
+            estado='reclutando',
+            instructor=self.profe,
+            instructor_respaldo=self.profe,
+            creado_por=self.admin,
+        )
+        ActividadResponsable.objects.create(
+            actividad=foro, usuario=self.profe_user, tipo_responsabilidad='titular', asignado_por=self.admin
+        )
+
+        # Externo NO puede postularse abiertamente durante publicación parcial
+        self.autenticar(self.externo_user)
+        res_ext = self.client.post(
+            f'/api/actividades/{foro.id}/postularse/',
+            {'tema_propuesto': 'Seguridad', 'objetivo_platica': 'OWASP'},
+            format='json',
+        )
+        self.assertEqual(res_ext.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(res_ext.data['codigo'], 'publicacion_parcial_solo_alumnos')
+
+        # Alumno SÍ puede postularse
+        self.autenticar(self.alumno_user)
+        res_al = self.client.post(
+            f'/api/actividades/{foro.id}/postularse/',
+            {'tema_propuesto': 'Bash', 'objetivo_platica': 'Automatizar'},
+            format='json',
+        )
+        self.assertEqual(res_al.status_code, status.HTTP_201_CREATED)
+        sol_id = res_al.data['solicitud']['solicitud_id']
+
+        # Profe rechaza por "error de dedo" -> Alumno NO puede volver a postularse (DEC-031)
+        self.autenticar(self.profe_user)
+        res_rej = self.client.patch(f'/api/solicitudes/{sol_id}/revisar/', {'accion': 'rechazar'}, format='json')
+        self.assertEqual(res_rej.status_code, status.HTTP_200_OK)
+
+        self.autenticar(self.alumno_user)
+        res_repost = self.client.post(
+            f'/api/actividades/{foro.id}/postularse/',
+            {'tema_propuesto': 'Bash 2', 'objetivo_platica': 'Reintento'},
+            format='json',
+        )
+        self.assertEqual(res_repost.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(res_repost.data['codigo'], 'repostulacion_bloqueada')
+
+        # Profe corrige agregando manualmente al alumno y también puede agregar manualmente al externo (DEC-031, DEC-040)
+        self.autenticar(self.profe_user)
+        res_man_al = self.client.post(
+            f'/api/actividades/{foro.id}/expositores/', {'usuario_id': self.alumno_user.id}, format='json'
+        )
+        self.assertEqual(res_man_al.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res_man_al.data['origen'], 'manual')
+
+        res_man_ext = self.client.post(
+            f'/api/actividades/{foro.id}/expositores/', {'usuario_id': self.externo_user.id}, format='json'
+        )
+        self.assertEqual(res_man_ext.status_code, status.HTTP_201_CREATED)
+        self.externo_user.externo.refresh_from_db()
+        self.assertEqual(self.externo_user.externo.estado_integracion, 'asignado')

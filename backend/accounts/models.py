@@ -52,6 +52,13 @@ class Alumno(models.Model):
     numero_control = models.CharField(max_length=20, unique=True)
     # Por defecto, asumimos que son del instituto local
     procedencia = models.CharField(max_length=100, default='itc')
+    TURNO_CHOICES = [
+        ('am', 'AM (05:00 - 14:00)'),
+        ('pm', 'PM (14:00 - 22:00)'),
+        ('mixto', 'Mixto (05:00 - 22:00)'),
+        ('no_definido', 'No definido'),
+    ]
+    turno = models.CharField(max_length=20, choices=TURNO_CHOICES, default='no_definido')
 
 class Instructor(models.Model):
     usuario = models.OneToOneField(Usuario, on_delete=models.CASCADE)
@@ -63,14 +70,25 @@ class Instructor(models.Model):
 
 class Externo(models.Model):
     usuario = models.OneToOneField(Usuario, on_delete=models.CASCADE)
-    numero_control = models.CharField(max_length=11, unique=True, blank=True, editable=False)
+    numero_control = models.CharField(max_length=12, unique=True, blank=True, editable=False)
     tipo_experiencia = models.CharField(max_length=50, default='Experiencia propia')
     organizacion = models.CharField(max_length=100)
+    ESTADO_INTEGRACION_CHOICES = [
+        ('en_espera_asignacion', 'En espera de asignación'),
+        ('asignado', 'Asignado'),
+        ('invitado_integracion', 'Invitación a integrarse'),
+        ('integrado', 'Integrado'),
+    ]
+    estado_integracion = models.CharField(
+        max_length=30,
+        choices=ESTADO_INTEGRACION_CHOICES,
+        default='en_espera_asignacion',
+    )
 
     @staticmethod
     def generar_numero_control():
         # Genera 8 dígitos numéricos aleatorios (ej. "04928173")
-        digitos = "".join(secrets.choice(string.digits) for _ in range(8))
+        digitos = "".join(secrets.choice(string.digits) for _ in range(10))
         return f"U{digitos}"
     # Sobrescribimos el método save para autogenerar el ID del externo
     def save(self, *args, **kwargs):
