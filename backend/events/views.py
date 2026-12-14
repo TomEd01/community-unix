@@ -28,7 +28,10 @@ from .niveles import (
     evaluar_elegibilidad_actividad,
     obtener_info_dificultad,
     evaluar_elegibilidad_macro_evento,
-    obtener_resumen_nivel_usuario
+    obtener_resumen_nivel_usuario,
+    obtener_turno_usuario,
+    clasificar_turno_actividad,
+    actividad_es_visible_para_turno
 )
 
 CONTENEDOR_GENERAL_TITULO = "Actividades Generales UNIX"
@@ -269,6 +272,7 @@ def serializar_actividad(act, usuario=None, incluir_pin=False, resumen_nivel=Non
     es_subevento = bool(act.macro_evento and act.macro_evento.titulo != CONTENEDOR_GENERAL_TITULO)
     # Incluyo la dificultad y el XP mínimo que requiere la actividad.
     info_dificultad = obtener_info_dificultad(getattr(act, 'dificultad', 'basico'))
+    info_turno = clasificar_turno_actividad(act)
 
     total_aprobados = len(expositores_data)
     cupos_exp_disponibles = max(LIMITE_EXPOSITORES - total_aprobados, 0)
@@ -292,6 +296,8 @@ def serializar_actividad(act, usuario=None, incluir_pin=False, resumen_nivel=Non
         "radio_geocerca_m": act.radio_geocerca_m,
         "fecha_inicio": act.fecha_inicio,
         "fecha_fin": act.fecha_fin,
+        "turno_actividad": info_turno["turno_actividad"],
+        "turno_actividad_etiqueta": info_turno["turno_actividad_etiqueta"],
         "cupo_ilimitado": cupo_max is None,
         "cupo_maximo": cupo_max,
         "inscritos_actuales": inscritos,
@@ -353,6 +359,7 @@ def serializar_actividad(act, usuario=None, incluir_pin=False, resumen_nivel=Non
         )
         # Indico que solo los alumnos generan XP; los instructores pueden participar sin obtenerlo.
         data["genera_xp"] = rol_usuario == 'Alumno'
+        data["mostrar_banner_turno"] = obtener_turno_usuario(usuario) == 'no_definido'
 
         ya_inscrito = act.asistencias.filter(usuario_id=usuario.id).exists()
         # Delego en niveles.py la decisión de inscripción, incluido el requisito de XP.
@@ -1387,10 +1394,34 @@ class CatalogoMacroEventosView(APIView):
         if busqueda:
             eventos = eventos.filter(Q(titulo__icontains=busqueda) | Q(descripcion__icontains=busqueda))
 
-        return Response([
-            serializar_macro_evento(ev, subeventos_filtrados=ev.subeventos_visibles, usuario=user)
-            for ev in eventos
-        ], status=status.HTTP_200_OK)
+        resumen_nivel = obtener_resumen_nivel_usuario(user)
+        turno_usuario = obtener_turno_usuario(user)
+        debe_filtrar_turno = bool(turno_usuario and turno_usuario != 'no_definido')
+
+        resultado = []
+        for ev in eventos:
+            if debe_filtrar_turno:
+                subeventos_turno = [
+                    act for act in ev.subeventos_visibles
+                    if actividad_es_visible_para_turno(act, user, turno_usuario=turno_usuario)
+                    or es_responsable_de_actividad(user, act)
+                ]
+                # FR-029 / DEC-023: visible para alumno si cuenta con >= 1 actividad visible para su turno
+                if not subeventos_turno:
+                    continue
+            else:
+                subeventos_turno = ev.subeventos_visibles
+
+            resultado.append(
+                serializar_macro_evento(
+                    ev,
+                    subeventos_filtrados=subeventos_turno,
+                    usuario=user,
+                    resumen_nivel=resumen_nivel,
+                )
+            )
+
+        return Response(resultado, status=status.HTTP_200_OK)
 
 class DetalleMacroEventoPublicoView(APIView):
     """
@@ -1431,10 +1462,20 @@ class DetalleMacroEventoPublicoView(APIView):
                 status=status.HTTP_403_FORBIDDEN
             )
 
+        turno_usuario = obtener_turno_usuario(user)
+        if turno_usuario and turno_usuario != 'no_definido':
+            subeventos_detalle = [
+                act for act in evento.subeventos_visibles
+                if actividad_es_visible_para_turno(act, user, turno_usuario=turno_usuario)
+                or es_responsable_de_actividad(user, act)
+            ]
+        else:
+            subeventos_detalle = evento.subeventos_visibles
+
         return Response(
-            serializar_macro_evento(evento, subeventos_filtrados=evento.subeventos_visibles, usuario=user),
+            serializar_macro_evento(evento, subeventos_filtrados=subeventos_detalle, usuario=user),
             status=status.HTTP_200_OK
-        )
+        ) 
 
 class CatalogoActividadesView(APIView):
     """
@@ -1504,8 +1545,19 @@ class CatalogoActividadesView(APIView):
 
         # Calculo el nivel una sola vez y reutilizo el resumen en cada actividad.
         resumen_nivel = obtener_resumen_nivel_usuario(user)
+        turno_usuario = obtener_turno_usuario(user)
+        debe_filtrar_turno = bool(turno_usuario and turno_usuario != 'no_definido')
+
+        actividades_finales = list(qs)
+        if debe_filtrar_turno:
+            actividades_finales = [
+                act for act in actividades_finales
+                if actividad_es_visible_para_turno(act, user, turno_usuario=turno_usuario)
+                or es_responsable_de_actividad(user, act)
+            ]
+
         return Response(
-            [serializar_actividad(act, usuario=user, resumen_nivel=resumen_nivel) for act in qs],
+            [serializar_actividad(act, usuario=user, resumen_nivel=resumen_nivel) for act in actividades_finales],
             status=status.HTTP_200_OK
         )
     
