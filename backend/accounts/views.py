@@ -1,6 +1,6 @@
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import Q, Sum
+from django.db.models import Q, Sum, Count
 from rest_framework import generics, status
 from rest_framework.response import Response
 from rest_framework.permissions import AllowAny
@@ -13,7 +13,7 @@ from google.oauth2 import id_token
 from .serializers import GoogleAuthSerializer, CompletarPerfilSerializer, PerfilUpdateSerializer,HorarioClaseSerializer, VincularHorarioSerializer, SuperAdminPrivilegioSerializer
 from .models import Usuario, Alumno, Instructor, Externo, HorarioClase, VinculoAlumno
 from .permissions import EsSuperAdmin
-from events.niveles import obtener_resumen_nivel_usuario
+from events.niveles import obtener_resumen_nivel_usuario, TURNOS_ETIQUETAS, calcular_nivel_desde_xp
 from events.models import Actividad, ActividadExpositor, ActividadResponsable, AsistenciaActividad, Folio, HistorialXP, InscripcionMacro, InvitacionExpositor, MacroEvento, Notificacion, SolicitudExpositor
 #Libreria para crear un JSON Web Token (JWT)
 from rest_framework_simplejwt.tokens import RefreshToken
@@ -119,6 +119,12 @@ class GoogleLoginView(generics.CreateAPIView):
             # Generamos los tokens de sesión de nuestro backend (JWT)
             refresh = RefreshToken.for_user(user)
             token_acceso = str(refresh.access_token)
+
+            turno_actual = None
+            mostrar_banner_turno = False
+            if (user.rol or '').capitalize() == 'Alumno' and hasattr(user, 'alumno'):
+                turno_actual = user.alumno.turno
+                mostrar_banner_turno = turno_actual == 'no_definido'
             
             return Response({
                 "mensaje": "Autenticación exitosa",
@@ -128,6 +134,8 @@ class GoogleLoginView(generics.CreateAPIView):
                 "Nuevo": necesita_onboarding,
                 "es_superadmin": user.is_superuser,
                 "nivel": obtener_resumen_nivel_usuario(user),
+                "turno": turno_actual,
+                "mostrar_banner_turno": mostrar_banner_turno,
                 "token": token_acceso,
                 "refresh": str(refresh),
                 "expira_en_segundos": int(settings.SIMPLE_JWT['ACCESS_TOKEN_LIFETIME'].total_seconds()),
@@ -227,6 +235,7 @@ class CompletarPerfilView(APIView):
                         usuario=user,
                         defaults={
                             'numero_control': num_control_limpio,
+                            'turno': safe_data.get('turno') or 'no_definido',
                             'procedencia': procedencia_final
                         }
                     )
@@ -285,7 +294,13 @@ class CompletarPerfilView(APIView):
             "mensaje": "Perfil completado exitosamente",
             "rol_confirmado": user.rol,
             "nombre_actualizado": user.nombre_completo,
-            "es_superadmin": user.is_superuser
+            "es_superadmin": user.is_superuser,
+            "turno": user.alumno.turno if rol == 'Alumno' and hasattr(user, 'alumno') else None,
+            "numero_control": (
+                user.externo.numero_control if rol == 'Externo' and hasattr(user, 'externo')
+                else (user.alumno.numero_control if rol == 'Alumno' and hasattr(user, 'alumno')
+                      else (user.instructor.numero_control if rol == 'Instructor' and hasattr(user, 'instructor') else None))
+            ),
         }, status=status.HTTP_200_OK)
 
 class MiPerfilView(APIView):
@@ -308,6 +323,9 @@ class MiPerfilView(APIView):
                 alumno = Alumno.objects.get(usuario=user)
                 data['numero_control'] = alumno.numero_control
                 data['procedencia'] = alumno.procedencia
+                data['turno'] = alumno.turno
+                data['turno_etiqueta'] = TURNOS_ETIQUETAS.get(alumno.turno, 'No definido')
+                data['mostrar_banner_turno'] = alumno.turno == 'no_definido'
                 
             elif rol == 'Instructor':
                 instructor = Instructor.objects.get(usuario=user)
@@ -357,6 +375,9 @@ class MiPerfilView(APIView):
             if rol == 'Alumno':
                 alumno = Alumno.objects.get(usuario=user)
                 alumno.procedencia = procedencia_final or alumno.procedencia
+                if 'turno' in safe_data:
+                    # FR-007: actualizar turno no altera ni cancela inscripciones o asistencias previas
+                    alumno.turno = safe_data['turno']
                 alumno.save()
             elif rol == 'Instructor':
                 instructor = Instructor.objects.get(usuario=user)
@@ -762,8 +783,40 @@ class SuperAdminDashboardView(APIView):
             usuarios_qs = usuarios_qs.filter(rol__iexact=filtro_rol)
 
         # Construyo el directorio con la información de la tarjeta y la ficha para el menú de 3 puntos (...)
+        usuarios_lista = list(usuarios_qs)
+        usuario_ids = [u.id for u in usuarios_lista]
+
+        # Pre-agregaciones sin N+1 para métricas reales de XP y actividades
+        xp_por_usuario = {
+            fila['usuario_id']: fila['total'] or 0
+            for fila in HistorialXP.objects.filter(usuario_id__in=usuario_ids)
+            .values('usuario_id')
+            .annotate(total=Sum('cantidad'))
+        }
+        macros_por_usuario = {
+            fila['usuario_id']: fila['total']
+            for fila in InscripcionMacro.objects.filter(usuario_id__in=usuario_ids)
+            .values('usuario_id')
+            .annotate(total=Count('id'))
+        }
+        actividades_por_usuario = {}
+        for fila in (
+            AsistenciaActividad.objects.filter(usuario_id__in=usuario_ids)
+            .values('usuario_id', 'actividad__tipo')
+            .annotate(total=Count('id'))
+        ):
+            uid = fila['usuario_id']
+            bucket = actividades_por_usuario.setdefault(uid, {'cursos': 0, 'talleres': 0, 'foros': 0})
+            tipo_act = (fila['actividad__tipo'] or '').lower()
+            if tipo_act == 'curso':
+                bucket['cursos'] += fila['total']
+            elif tipo_act == 'taller':
+                bucket['talleres'] += fila['total']
+            elif tipo_act in ('foro', 'exposicion'):
+                bucket['foros'] += fila['total']
+
         directorio = []
-        for u in usuarios_qs:
+        for u in usuarios_lista:
             numero_control = None
             info_personal = {}
 
@@ -776,6 +829,8 @@ class SuperAdminDashboardView(APIView):
                 )
                 info_personal = {
                     "procedencia": u.alumno.procedencia,
+                    "turno": u.alumno.turno,
+                    "turno_etiqueta": TURNOS_ETIQUETAS.get(u.alumno.turno, 'No definido'),
                     "profesor_actual": profe_vinculado,
                 }
             elif hasattr(u, 'instructor'):
@@ -791,7 +846,20 @@ class SuperAdminDashboardView(APIView):
                 info_personal = {
                     "tipo_experiencia": u.externo.tipo_experiencia,
                     "organizacion": u.externo.organizacion,
+                    "estado_integracion": u.externo.estado_integracion,
                 }
+
+            rol_cap = (u.rol or '').capitalize()
+            if rol_cap == 'Alumno':
+                xp_real = xp_por_usuario.get(u.id, 0)
+                _, nivel_etiqueta, _ = calcular_nivel_desde_xp(xp_real)
+                xp_es_negativo = xp_real < 0
+            else:
+                xp_real = 0
+                nivel_etiqueta = 'Avanzado'
+                xp_es_negativo = False
+
+            conteos_act = actividades_por_usuario.get(u.id, {'cursos': 0, 'talleres': 0, 'foros': 0})
 
             directorio.append({
                 "usuario_id": u.id,
@@ -806,12 +874,14 @@ class SuperAdminDashboardView(APIView):
                 # Ficha detallada para el menú de los tres puntos (...)
                 "detalles_perfil": info_personal,
                 "resumen_actividades": {
-                    "xp_total": 0,
-                    "nivel": "Principiante",
-                    "total_macro_eventos": 0,
-                    "total_cursos": 0,
-                    "total_talleres": 0,
-                    "total_exposiciones": 0
+                    "xp_total": xp_real,
+                    "xp_es_negativo": xp_es_negativo,
+                    "nivel": nivel_etiqueta,
+                    "total_macro_eventos": macros_por_usuario.get(u.id, 0),
+                    "total_cursos": conteos_act['cursos'],
+                    "total_talleres": conteos_act['talleres'],
+                    "total_foros": conteos_act['foros'],
+                    "total_exposiciones": conteos_act['foros'],
                 }
             })
 
@@ -820,7 +890,6 @@ class SuperAdminDashboardView(APIView):
             "metricas": metricas,
             "usuarios": directorio
         }, status=status.HTTP_200_OK)
-
 class SuperAdminUsuarioDetailView(APIView):
     permission_classes = [IsAuthenticated, EsSuperAdmin]
 
