@@ -1,3 +1,5 @@
+from datetime import time
+
 from django.db.models import Sum
 from django.utils import timezone
 
@@ -8,6 +10,25 @@ DIFICULTADES_CONFIG = {
     'intermedio': {'etiqueta': 'Intermedio', 'xp_minimo': 487},
     'avanzado': {'etiqueta': 'Avanzado', 'xp_minimo': 1201},
 }
+
+ORDEN_NIVELES = {
+    'basico': 0,
+    'intermedio': 1,
+    'avanzado': 2,
+}
+
+TURNOS_ALUMNO_VALIDOS = ('am', 'pm', 'mixto', 'no_definido')
+
+TURNOS_ETIQUETAS = {
+    'am': 'AM (05:00 - 14:00)',
+    'pm': 'PM (14:00 - 22:00)',
+    'mixto': 'Mixto (05:00 - 22:00)',
+    'no_definido': 'No definido',
+}
+
+HORA_INICIO_AM = time(5, 0)
+HORA_LIMITE_AM = time(14, 0)
+HORA_FIN_PM = time(22, 0)
 
 
 def obtener_info_dificultad(codigo):
@@ -21,11 +42,23 @@ def obtener_info_dificultad(codigo):
     }
 
 
+def calcular_nivel_desde_xp(xp_total):
+    """
+    Devuelve (codigo, etiqueta, xp_siguiente_nivel) para un saldo real de XP.
+    DEC-019 / DEC-030: saldos negativos (< 0) conservan nivel operativo 'Básico'.
+    """
+    if xp_total >= 1201:
+        return 'avanzado', 'Avanzado', None
+    if xp_total >= 487:
+        return 'intermedio', 'Intermedio', 1201
+    return 'basico', 'Básico', 487
+
+
 def obtener_resumen_nivel_usuario(usuario):
     """
-    Calculo el nivel dinámicamente desde public.historial_xp.
-    - A instructores y externos les asigno bypass sin mostrar la barra de XP.
-    - A alumnos les aplico estos rangos: 0-486 Básico, 487-1200 Intermedio y 1201+ Avanzado.
+    Calcula el nivel dinámicamente desde public.historial_xp:
+    - Instructor / Externo: bypass total (sin barra de XP).
+    - Alumno: saldo real sin truncar (< 0 y 0-486 Básico | 487-1200 Intermedio | 1201+ Avanzado).
     """
     rol = (usuario.rol or '').capitalize()
 
@@ -34,6 +67,7 @@ def obtener_resumen_nivel_usuario(usuario):
             "codigo": "avanzado",
             "etiqueta": "Avanzado",
             "xp_total": 0,
+            "xp_es_negativo": False,
             "xp_siguiente_nivel": None,
             "mostrar_barra_xp": False,
             "bypass_dificultad": True,
@@ -42,27 +76,100 @@ def obtener_resumen_nivel_usuario(usuario):
     xp_total = HistorialXP.objects.filter(usuario=usuario).aggregate(
         total=Sum('cantidad')
     )['total'] or 0
-    xp_total = max(xp_total, 0)
 
-    if xp_total >= 1201:
-        codigo, etiqueta, siguiente = 'avanzado', 'Avanzado', None
-    elif xp_total >= 487:
-        codigo, etiqueta, siguiente = 'intermedio', 'Intermedio', 1201
-    else:
-        codigo, etiqueta, siguiente = 'basico', 'Básico', 487
+    codigo, etiqueta, siguiente = calcular_nivel_desde_xp(xp_total)
 
     return {
         "codigo": codigo,
         "etiqueta": etiqueta,
         "xp_total": xp_total,
+        "xp_es_negativo": xp_total < 0,
         "xp_siguiente_nivel": siguiente,
         "mostrar_barra_xp": True,
         "bypass_dificultad": False,
     }
 
 
+def obtener_turno_usuario(usuario):
+    """Devuelve el turno del Alumno o None si el usuario tiene bypass (SuperAdmin/Instructor/Externo)."""
+    if usuario.is_superuser:
+        return None
+    if (usuario.rol or '').capitalize() != 'Alumno':
+        return None
+    if hasattr(usuario, 'alumno'):
+        return usuario.alumno.turno or 'no_definido'
+    return 'no_definido'
+
+
+def clasificar_turno_actividad(actividad):
+    """Clasifica el turno de una actividad usando su hora de inicio en zona campus (America/Cancun)."""
+    if (actividad.tipo or '').lower() == 'curso':
+        return {
+            "turno_actividad": "todos",
+            "turno_actividad_etiqueta": "Disponible en cualquier turno",
+        }
+
+    if not actividad.fecha_inicio:
+        return {
+            "turno_actividad": "no_definido",
+            "turno_actividad_etiqueta": "Horario por definir",
+        }
+
+    hora_local = timezone.localtime(actividad.fecha_inicio).time()
+    if HORA_INICIO_AM <= hora_local < HORA_LIMITE_AM:
+        return {
+            "turno_actividad": "am",
+            "turno_actividad_etiqueta": "Actividad de la mañana (AM)",
+        }
+    if HORA_LIMITE_AM <= hora_local <= HORA_FIN_PM:
+        return {
+            "turno_actividad": "pm",
+            "turno_actividad_etiqueta": "Actividad de la tarde (PM)",
+        }
+    return {
+        "turno_actividad": "fuera_de_horario",
+        "turno_actividad_etiqueta": "Fuera de horario escolar",
+    }
+
+
+def actividad_es_visible_para_turno(actividad, usuario, turno_usuario=None):
+    """
+    DEC-023 / FR-065 / FR-067:
+    - SuperAdmin, Instructor y Externo: bypass total.
+    - Cursos asíncronos: siempre visibles para todos los turnos.
+    - Alumno con turno 'no_definido': ve todas las actividades (para mostrar banner en Flutter).
+    - Alumno con 'am' (05:00-14:00), 'pm' (14:00-22:00) o 'mixto' (05:00-22:00):
+      filtra Talleres/Foros presenciales por hora de inicio en zona America/Cancun.
+    """
+    if usuario is None or usuario.is_superuser:
+        return True
+
+    if (usuario.rol or '').capitalize() in ('Instructor', 'Externo'):
+        return True
+
+    if (actividad.tipo or '').lower() == 'curso':
+        return True
+
+    turno_usr = turno_usuario if turno_usuario is not None else obtener_turno_usuario(usuario)
+    if not turno_usr or turno_usr == 'no_definido':
+        return True
+
+    if not actividad.fecha_inicio:
+        return True
+
+    hora_local = timezone.localtime(actividad.fecha_inicio).time()
+    if turno_usr == 'am':
+        return HORA_INICIO_AM <= hora_local < HORA_LIMITE_AM
+    if turno_usr == 'pm':
+        return HORA_LIMITE_AM <= hora_local <= HORA_FIN_PM
+    if turno_usr == 'mixto':
+        return HORA_INICIO_AM <= hora_local <= HORA_FIN_PM
+
+    return True
+
+
 def evaluar_elegibilidad_actividad(actividad, usuario, inscritos_actuales, resumen_nivel=None, ya_inscrito=False):
-    """Evalúo si el usuario puede inscribirse y devuelvo el motivo si debo bloquearlo."""
+    """Devuelve (puede_inscribirse, motivo_bloqueo) para asistir a una actividad."""
     if ya_inscrito:
         return False, "Ya estás inscrito en esta actividad."
 
@@ -86,7 +193,10 @@ def evaluar_elegibilidad_actividad(actividad, usuario, inscritos_actuales, resum
     nivel = resumen_nivel or obtener_resumen_nivel_usuario(usuario)
     info_dif = obtener_info_dificultad(getattr(actividad, 'dificultad', 'basico'))
 
-    if not nivel['bypass_dificultad'] and nivel['xp_total'] < info_dif['xp_minimo_requerido']:
+    nivel_usuario_orden = ORDEN_NIVELES.get(nivel['codigo'], 0)
+    nivel_requerido_orden = ORDEN_NIVELES.get(info_dif['dificultad'], 0)
+
+    if not nivel['bypass_dificultad'] and nivel_usuario_orden < nivel_requerido_orden:
         return (
             False,
             f"Necesitas al menos {info_dif['xp_minimo_requerido']} XP "
@@ -98,9 +208,8 @@ def evaluar_elegibilidad_actividad(actividad, usuario, inscritos_actuales, resum
 
 def evaluar_elegibilidad_macro_evento(evento, usuario, resumen_nivel=None, ya_inscrito=False):
     """
-    Devuelve (puede_inscribirse, motivo_bloqueo) para inscribirse a un Macro Evento.
-    - DEC-029: la dificultad del Evento Padre es solo informativa (no bloquea por XP).
-    - DEC-040: en 'reclutando' solo se descubren convocatorias; la inscripción abre en 'publicado'.
+    DEC-029: la dificultad del Evento Padre es solo informativa (no bloquea por XP).
+    DEC-040: en 'reclutando' solo se descubren convocatorias; la inscripción abre en 'publicado'.
     """
     if ya_inscrito:
         return False, "Ya estás inscrito en este evento."
