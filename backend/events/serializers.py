@@ -240,3 +240,15 @@ class RevisarSolicitudExpositorSerializer(serializers.Serializer):
 class AsignarExpositorManualSerializer(serializers.Serializer):
     """Valida el alta manual auditable de un expositor (Alumno o Externo) por error humano o último momento."""
     usuario_id = serializers.IntegerField(required=True, min_value=1)
+
+class CrearInvitacionExpositorSerializer(serializers.Serializer):
+    """Lista blanca para emitir un enlace/token de invitación de un solo uso para Externo."""
+    usuario_invitado_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+    horas_vigencia = serializers.IntegerField(required=False, min_value=1, max_value=720, default=168)
+
+class RevocarInvitacionExpositorSerializer(serializers.Serializer):
+    """Valida el motivo opcional al revocar manualmente una invitación."""
+    motivo_revocacion = serializers.CharField(max_length=240, required=False, allow_blank=True, default='')
+
+    def validate_motivo_revocacion(self, value):
+        return (value or '').strip()
