@@ -6,6 +6,9 @@ from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
 from datetime import timedelta
 from django.utils import timezone
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from .niveles import obtener_resumen_nivel_usuario
 
 from accounts.models import Instructor, Usuario, Alumno, Externo
 from .models import (
@@ -614,3 +617,438 @@ class BE03ContratosEventosYConvocatoriaTests(APITestCase):
         self.assertEqual(res_man_ext.status_code, status.HTTP_201_CREATED)
         self.externo_user.externo.refresh_from_db()
         self.assertEqual(self.externo_user.externo.estado_integracion, 'asignado')
+
+
+@override_settings(REST_FRAMEWORK=REST_SIN_THROTTLE)
+class BE04NivelesXPNegativoYFiltroTurnoTests(APITestCase):
+    @classmethod
+    def setUpClass(cls):
+        asegurar_tablas_events_en_memoria()
+        super().setUpClass()
+
+    def setUp(self):
+        self.tz_cancun = ZoneInfo('America/Cancun')
+        self.admin = Usuario.objects.create_user(email='adm.be04@cancun.tecnm.mx', nombre_completo='Admin BE04')
+        self.admin.rol = 'Instructor'
+        self.admin.is_superuser = True
+        self.admin.save()
+        self.inst = Instructor.objects.create(
+            usuario=self.admin, numero_control='INS-B04', procedencia='ITC',
+            departamento='Sistemas', especialidad='UNIX', grado_academico='Maestría',
+        )
+
+        self.profe_user = Usuario.objects.create_user(email='doc.be04@cancun.tecnm.mx', nombre_completo='Docente Bypass')
+        self.profe_user.rol = 'Instructor'
+        self.profe_user.save()
+        Instructor.objects.create(
+            usuario=self.profe_user, numero_control='INS-D04', procedencia='ITC',
+            departamento='Sistemas', especialidad='Redes', grado_academico='Maestría',
+        )
+
+        self.externo_user = Usuario.objects.create_user(email='ext.be04@empresa.com', nombre_completo='Externo Bypass')
+        self.externo_user.rol = 'Externo'
+        self.externo_user.save()
+        Externo.objects.create(
+            usuario=self.externo_user,
+            tipo_experiencia='Trabajo en el sector',
+            organizacion='Tech',
+            estado_integracion='integrado',
+        )
+
+    def autenticar(self, user):
+        refresh = RefreshToken.for_user(user)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {refresh.access_token}')
+
+    def crear_alumno_con_turno(self, sufijo, turno='no_definido'):
+        u = Usuario.objects.create_user(email=f'al.{sufijo}@cancun.tecnm.mx', nombre_completo=f'Alumno {sufijo}')
+        u.rol = 'Alumno'
+        u.save()
+        Alumno.objects.create(usuario=u, numero_control=f'21534{sufijo}', procedencia='ITC', turno=turno)
+        return u
+
+    def test_umbrales_xp_incluyendo_negativo_y_elegibilidad_dificultad(self):
+        casos = [
+            (-195, 'basico', 'Básico', True, 487, True, False, False),
+            (0, 'basico', 'Básico', False, 487, True, False, False),
+            (486, 'basico', 'Básico', False, 487, True, False, False),
+            (487, 'intermedio', 'Intermedio', False, 1201, True, True, False),
+            (1200, 'intermedio', 'Intermedio', False, 1201, True, True, False),
+            (1201, 'avanzado', 'Avanzado', False, None, True, True, True),
+        ]
+
+        evento = MacroEvento.objects.create(
+            titulo='Ruta XP', estado='publicado', dificultad='avanzado', creado_por=self.admin
+        )
+        act_bas = Actividad.objects.create(
+            macro_evento=evento, titulo='Curso Basico', tipo='Curso', estado='publicada',
+            dificultad='basico', instructor=self.inst, instructor_respaldo=self.inst, creado_por=self.admin,
+        )
+        act_int = Actividad.objects.create(
+            macro_evento=evento, titulo='Curso Intermedio', tipo='Curso', estado='publicada',
+            dificultad='intermedio', instructor=self.inst, instructor_respaldo=self.inst, creado_por=self.admin,
+        )
+        act_adv = Actividad.objects.create(
+            macro_evento=evento, titulo='Curso Avanzado', tipo='Curso', estado='publicada',
+            dificultad='avanzado', instructor=self.inst, instructor_respaldo=self.inst, creado_por=self.admin,
+        )
+
+        for idx, (xp, cod, etiq, es_neg, sig, ok_bas, ok_int, ok_adv) in enumerate(casos):
+            al = self.crear_alumno_con_turno(f'xp{idx}', turno='mixto')
+            if xp != 0:
+                HistorialXP.objects.create(
+                    usuario=al, cantidad=xp, tipo='ajuste_admin',
+                    clave_idempotencia=f'test-xp-{idx}', creado_por=self.admin,
+                )
+
+            resumen = obtener_resumen_nivel_usuario(al)
+            self.assertEqual(resumen['xp_total'], xp)
+            self.assertEqual(resumen['codigo'], cod)
+            self.assertEqual(resumen['etiqueta'], etiq)
+            self.assertEqual(resumen['xp_es_negativo'], es_neg)
+            self.assertEqual(resumen['xp_siguiente_nivel'], sig)
+
+            self.autenticar(al)
+            # Evento Padre avanzado NO bloquea inscripción por dificultad (DEC-029)
+            res_ev = self.client.get(f'/api/eventos/{evento.id}/')
+            self.assertTrue(res_ev.data['puede_inscribirse'])
+
+            self.assertEqual(self.client.get(f'/api/actividades/{act_bas.id}/').data['puede_inscribirse'], ok_bas)
+            self.assertEqual(self.client.get(f'/api/actividades/{act_int.id}/').data['puede_inscribirse'], ok_int)
+            self.assertEqual(self.client.get(f'/api/actividades/{act_adv.id}/').data['puede_inscribirse'], ok_adv)
+
+    def test_filtrado_catalogo_por_turno_cursos_exentos_y_bypass_instructor_externo(self):
+        # Fechas futuras en zona America/Cancun: 09:00 AM y 16:00 PM
+        inicio_am = datetime(2027, 1, 15, 9, 0, tzinfo=self.tz_cancun)
+        fin_am = datetime(2027, 1, 15, 11, 0, tzinfo=self.tz_cancun)
+        inicio_pm = datetime(2027, 1, 15, 16, 0, tzinfo=self.tz_cancun)
+        fin_pm = datetime(2027, 1, 15, 18, 0, tzinfo=self.tz_cancun)
+
+        ev_mixto = MacroEvento.objects.create(titulo='Evento Mixto', estado='publicado', creado_por=self.admin)
+        ev_solo_pm = MacroEvento.objects.create(titulo='Evento Solo Tarde', estado='publicado', creado_por=self.admin)
+
+        taller_am = Actividad.objects.create(
+            macro_evento=ev_mixto, titulo='Taller Matutino', tipo='Taller', estado='publicada',
+            dificultad='avanzado', fecha_inicio=inicio_am, fecha_fin=fin_am,
+            instructor=self.inst, instructor_respaldo=self.inst, creado_por=self.admin,
+        )
+        foro_pm = Actividad.objects.create(
+            macro_evento=ev_solo_pm, titulo='Foro Vespertino', tipo='Foro', estado='publicada',
+            dificultad='avanzado', fecha_inicio=inicio_pm, fecha_fin=fin_pm,
+            instructor=self.inst, instructor_respaldo=self.inst, creado_por=self.admin,
+        )
+        curso_async = Actividad.objects.create(
+            macro_evento=ev_mixto, titulo='Curso Asincrono', tipo='Curso', estado='publicada',
+            dificultad='basico', fecha_inicio=inicio_pm,
+            instructor=self.inst, instructor_respaldo=self.inst, creado_por=self.admin,
+        )
+
+        # 1. Alumno AM ve Taller Matutino + Curso Asíncrono (exento de turno), y NO ve Evento Solo Tarde
+        al_am = self.crear_alumno_con_turno('am1', turno='am')
+        self.autenticar(al_am)
+        ids_am = {a['actividad_id'] for a in self.client.get('/api/actividades/').data}
+        self.assertEqual(ids_am, {str(taller_am.id), str(curso_async.id)})
+        evs_am = {e['macro_evento_id'] for e in self.client.get('/api/eventos/').data}
+        self.assertEqual(evs_am, {str(ev_mixto.id)})
+
+        # 2. Alumno PM ve Foro Vespertino + Curso Asíncrono, y ve ambos eventos (ambos tienen >=1 hija visible)
+        al_pm = self.crear_alumno_con_turno('pm1', turno='pm')
+        self.autenticar(al_pm)
+        ids_pm = {a['actividad_id'] for a in self.client.get('/api/actividades/').data}
+        self.assertEqual(ids_pm, {str(foro_pm.id), str(curso_async.id)})
+        evs_pm = {e['macro_evento_id'] for e in self.client.get('/api/eventos/').data}
+        self.assertEqual(evs_pm, {str(ev_mixto.id), str(ev_solo_pm.id)})
+
+        # 3. Alumno Mixto ve todas las actividades
+        al_mix = self.crear_alumno_con_turno('mx1', turno='mixto')
+        self.autenticar(al_mix)
+        ids_mix = {a['actividad_id'] for a in self.client.get('/api/actividades/').data}
+        self.assertEqual(ids_mix, {str(taller_am.id), str(foro_pm.id), str(curso_async.id)})
+
+        # 4. Alumno No definido ve todas con etiquetas de turno y mostrar_banner_turno=True
+        al_nd = self.crear_alumno_con_turno('nd1', turno='no_definido')
+        self.autenticar(al_nd)
+        data_nd = self.client.get('/api/actividades/').data
+        self.assertEqual(len(data_nd), 3)
+        mapa_nd = {a['actividad_id']: a for a in data_nd}
+        self.assertEqual(mapa_nd[str(taller_am.id)]['turno_actividad'], 'am')
+        self.assertEqual(mapa_nd[str(foro_pm.id)]['turno_actividad'], 'pm')
+        self.assertEqual(mapa_nd[str(curso_async.id)]['turno_actividad'], 'todos')
+        self.assertTrue(mapa_nd[str(foro_pm.id)]['mostrar_banner_turno'])
+
+        # 5. Instructor y Externo tienen bypass total de turno y dificultad (pueden inscribirse a avanzado con 0 XP)
+        for usr in (self.profe_user, self.externo_user):
+            self.autenticar(usr)
+            data_usr = self.client.get('/api/actividades/').data
+            self.assertEqual(len(data_usr), 3)
+            mapa_usr = {a['actividad_id']: a for a in data_usr}
+            self.assertTrue(mapa_usr[str(taller_am.id)]['puede_inscribirse'])
+            self.assertTrue(mapa_usr[str(foro_pm.id)]['puede_inscribirse'])
+
+
+@override_settings(REST_FRAMEWORK=REST_SIN_THROTTLE)
+class BE05ExternosEInvitacionesUnSoloUsoTests(APITestCase):
+    @classmethod
+    def setUpClass(cls):
+        asegurar_tablas_events_en_memoria()
+        super().setUpClass()
+
+    def setUp(self):
+        self.admin = Usuario.objects.create_user(email='adm.be05@cancun.tecnm.mx', nombre_completo='Admin BE05')
+        self.admin.rol = 'Instructor'
+        self.admin.is_superuser = True
+        self.admin.save()
+        self.inst = Instructor.objects.create(
+            usuario=self.admin, numero_control='INS-B05', procedencia='ITC',
+            departamento='Sistemas', especialidad='UNIX', grado_academico='Maestría',
+        )
+
+        self.profe_user = Usuario.objects.create_user(email='prof.be05@cancun.tecnm.mx', nombre_completo='Profe BE05')
+        self.profe_user.rol = 'Instructor'
+        self.profe_user.save()
+        self.profe = Instructor.objects.create(
+            usuario=self.profe_user, numero_control='INS-P05', procedencia='ITC',
+            departamento='Sistemas', especialidad='Seguridad', grado_academico='Maestría',
+        )
+
+        self.ext1_user = Usuario.objects.create_user(email='ext1.be05@empresa.com', nombre_completo='Externo Uno')
+        self.ext1_user.rol = 'Externo'
+        self.ext1_user.save()
+        self.ext1 = Externo.objects.create(
+            usuario=self.ext1_user, tipo_experiencia='Trabajo en el sector', organizacion='SecCorp'
+        )
+
+        self.ext2_user = Usuario.objects.create_user(email='ext2.be05@empresa.com', nombre_completo='Externo Dos')
+        self.ext2_user.rol = 'Externo'
+        self.ext2_user.save()
+        self.ext2 = Externo.objects.create(
+            usuario=self.ext2_user, tipo_experiencia='Trabajo en el sector', organizacion='CloudInc'
+        )
+
+        self.alumno_user = Usuario.objects.create_user(email='al.be05@cancun.tecnm.mx', nombre_completo='Alumno BE05')
+        self.alumno_user.rol = 'Alumno'
+        self.alumno_user.save()
+        Alumno.objects.create(usuario=self.alumno_user, numero_control='21530501', procedencia='ITC')
+
+    def autenticar(self, user):
+        refresh = RefreshToken.for_user(user)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {refresh.access_token}')
+
+    def crear_foro_en_evento(self, estado_evento='reclutando', estado_foro='reclutando'):
+        ev = MacroEvento.objects.create(titulo='Semana Seguridad', estado=estado_evento, creado_por=self.admin)
+        foro = Actividad.objects.create(
+            macro_evento=ev,
+            titulo='Foro Zero Trust',
+            tipo='Foro',
+            estado=estado_foro,
+            instructor=self.profe,
+            instructor_respaldo=self.profe,
+            creado_por=self.admin,
+        )
+        ActividadResponsable.objects.create(
+            actividad=foro, usuario=self.profe_user, tipo_responsabilidad='titular', asignado_por=self.admin
+        )
+        return ev, foro
+
+    def test_restriccion_catalogo_externo_en_espera_y_asignado(self):
+        ev, foro = self.crear_foro_en_evento(estado_evento='publicado', estado_foro='publicada')
+        otra = Actividad.objects.create(
+            macro_evento=ev, titulo='Taller Ajeno', tipo='Taller', estado='publicada',
+            instructor=self.profe, instructor_respaldo=self.profe, creado_por=self.admin,
+        )
+
+        # En espera de asignación -> catálogo vacío y detalle bloqueado
+        self.autenticar(self.ext1_user)
+        self.assertEqual(self.client.get('/api/actividades/').data, [])
+        self.assertEqual(self.client.get('/api/eventos/').data, [])
+        self.assertEqual(self.client.get(f'/api/eventos/{ev.id}/').status_code, status.HTTP_403_FORBIDDEN)
+
+        # Asignado a foro -> solo ve foro, no ve Taller Ajeno
+        ActividadExpositor.objects.create(actividad=foro, usuario=self.ext1_user, origen='manual', asignado_por=self.admin)
+        self.ext1.estado_integracion = 'asignado'
+        self.ext1.save(update_fields=['estado_integracion'])
+
+        acts = self.client.get('/api/actividades/').data
+        self.assertEqual({a['actividad_id'] for a in acts}, {str(foro.id)})
+        self.assertEqual(self.client.get(f'/api/actividades/{otra.id}/').status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_buscador_candidatos_y_rechazo_invitacion_en_curso(self):
+        ev = MacroEvento.objects.create(titulo='Semana Cursos', estado='reclutando', creado_por=self.admin)
+        curso = Actividad.objects.create(
+            macro_evento=ev, titulo='Curso Python', tipo='Curso', estado='borrador',
+            instructor=self.profe, instructor_respaldo=self.profe, creado_por=self.admin,
+        )
+        _, foro = self.crear_foro_en_evento()
+
+        # No responsable -> 403 en buscador
+        self.autenticar(self.alumno_user)
+        self.assertEqual(
+            self.client.get(f'/api/actividades/{foro.id}/candidatos-expositor/').status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        # Profe responsable busca externos por texto
+        self.autenticar(self.profe_user)
+        res_bus = self.client.get(f'/api/actividades/{foro.id}/candidatos-expositor/?rol=externo&q=Uno')
+        self.assertEqual(res_bus.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(res_bus.data), 1)
+        self.assertEqual(res_bus.data[0]['usuario_id'], self.ext1_user.id)
+
+        # Intentar generar invitación en Curso -> 400
+        self.autenticar(self.admin)
+        res_cur = self.client.post(f'/api/actividades/{curso.id}/invitaciones/', {}, format='json')
+        self.assertEqual(res_cur.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(res_cur.data['codigo'], 'curso_no_admite_invitacion')
+
+    def test_enlace_en_borrador_no_se_consume_y_caduca_al_publicar_padre(self):
+        ev, foro = self.crear_foro_en_evento(estado_evento='reclutando', estado_foro='reclutando')
+
+        # Emite enlace válido en reclutando
+        self.autenticar(self.profe_user)
+        res_crea = self.client.post(f'/api/actividades/{foro.id}/invitaciones/', {}, format='json')
+        self.assertEqual(res_crea.status_code, status.HTTP_201_CREATED)
+        token = res_crea.data['token']
+        inv_id = res_crea.data['invitacion']['invitacion_id']
+
+        # El token plano NO está almacenado en PostgreSQL (solo su SHA-256 de 64 chars)
+        inv = InvitacionExpositor.objects.get(id=inv_id)
+        self.assertNotEqual(inv.token_hash, token)
+        self.assertEqual(len(inv.token_hash), 64)
+
+        # Si el Evento Padre vuelve a 'borrador', abrir el enlace responde enlace_no_activo SIN consumir
+        ev.estado = 'borrador'
+        ev.save(update_fields=['estado'])
+        self.autenticar(self.ext1_user)
+        res_borr = self.client.get(f'/api/invitaciones-expositor/{token}/')
+        self.assertEqual(res_borr.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(res_borr.data['codigo'], 'enlace_no_activo')
+        inv.refresh_from_db()
+        self.assertEqual(inv.estado, 'pendiente')
+        self.assertIsNone(inv.usuario_reclamante_id)
+        self.assertIsNone(inv.primer_acceso_at)
+
+        # Al publicar el Evento Padre (DEC-040), el enlace caduca automáticamente
+        ev.estado = 'reclutando'
+        ev.save(update_fields=['estado'])
+        self.autenticar(self.admin)
+        self.client.patch(f'/api/superadmin/macro-eventos/{ev.id}/', {'estado': 'publicado'}, format='json')
+
+        self.autenticar(self.ext1_user)
+        res_cad = self.client.get(f'/api/invitaciones-expositor/{token}/')
+        self.assertEqual(res_cad.status_code, status.HTTP_410_GONE)
+        self.assertEqual(res_cad.data['codigo'], 'enlace_caducado')
+
+    def test_enlace_un_solo_uso_recarga_mismo_externo_y_bloqueo_tercero(self):
+        _, foro = self.crear_foro_en_evento()
+        self.autenticar(self.profe_user)
+        token = self.client.post(f'/api/actividades/{foro.id}/invitaciones/', {}, format='json').data['token']
+
+        # Primer acceso por Externo 1 -> reclama el enlace y crea notificación de respaldo
+        self.autenticar(self.ext1_user)
+        res_1 = self.client.get(f'/api/invitaciones-expositor/{token}/')
+        self.assertEqual(res_1.status_code, status.HTTP_200_OK)
+        self.assertTrue(res_1.data['reclamada_por_mi'])
+        self.assertTrue(
+            Notificacion.objects.filter(usuario=self.ext1_user, tipo='invitacion_expositor').exists()
+        )
+
+        # Recarga de página por el MISMO Externo 1 -> continúa normalmente (DEC-036)
+        res_recarga = self.client.get(f'/api/invitaciones-expositor/{token}/')
+        self.assertEqual(res_recarga.status_code, status.HTTP_200_OK)
+        self.assertTrue(res_recarga.data['valida'])
+
+        # Cualquier otro usuario (Externo 2 o Alumno) -> 403 enlace_un_solo_uso
+        self.autenticar(self.ext2_user)
+        res_tercero = self.client.get(f'/api/invitaciones-expositor/{token}/')
+        self.assertEqual(res_tercero.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(res_tercero.data['codigo'], 'enlace_un_solo_uso')
+
+        self.autenticar(self.alumno_user)
+        res_al = self.client.get(f'/api/invitaciones-expositor/{token}/')
+        self.assertEqual(res_al.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(res_al.data['codigo'], 'enlace_un_solo_uso')
+
+    def test_auto_aprobacion_atomica_y_transicion_a_invitado_integracion_al_finalizar(self):
+        _, foro = self.crear_foro_en_evento()
+        self.autenticar(self.profe_user)
+        token = self.client.post(f'/api/actividades/{foro.id}/invitaciones/', {}, format='json').data['token']
+
+        # Externo 1 envía formulario -> auto-aprobación atómica (DEC-032)
+        self.autenticar(self.ext1_user)
+        res_ok = self.client.post(
+            f'/api/invitaciones-expositor/{token}/aceptar/',
+            {
+                'tema_propuesto': 'Zero Trust en Linux',
+                'objetivo_platica': 'Hardening práctico de servidores',
+                'experiencia': '5 años en DevSecOps',
+            },
+            format='json',
+        )
+        self.assertEqual(res_ok.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res_ok.data['origen'], 'invitacion')
+
+        exp_reg = ActividadExpositor.objects.get(actividad=foro, usuario=self.ext1_user)
+        # Verifica cumplimiento de actividad_expositores_origen_ck
+        self.assertEqual(exp_reg.origen, 'invitacion')
+        self.assertIsNone(exp_reg.solicitud_id)
+
+        self.ext1.refresh_from_db()
+        self.assertEqual(self.ext1.estado_integracion, 'asignado')
+
+        # Al finalizar la actividad -> Externo 1 pasa automáticamente a 'invitado_integracion' (PRD §6.15.3)
+        self.autenticar(self.admin)
+        res_fin = self.client.patch(f'/api/superadmin/actividades/{foro.id}/', {'estado': 'finalizado'}, format='json')
+        self.assertEqual(res_fin.status_code, status.HTTP_200_OK)
+
+        self.ext1.refresh_from_db()
+        self.assertEqual(self.ext1.estado_integracion, 'invitado_integracion')
+        self.assertTrue(
+            Notificacion.objects.filter(usuario=self.ext1_user, tipo='invitacion_integracion').exists()
+        )
+
+    def test_revocacion_invitacion_y_respaldo_desde_mis_invitaciones(self):
+        _, foro = self.crear_foro_en_evento()
+        self.autenticar(self.profe_user)
+
+        # Invitación dirigida a Externo 1 con respaldo en notificaciones/mis-invitaciones
+        res_inv = self.client.post(
+            f'/api/actividades/{foro.id}/invitaciones/',
+            {'usuario_invitado_id': self.ext1_user.id},
+            format='json',
+        )
+        self.assertEqual(res_inv.status_code, status.HTTP_201_CREATED)
+        inv_id = res_inv.data['invitacion']['invitacion_id']
+
+        # Externo 1 consulta /api/mis-invitaciones/ y completa por ID sin exponer token en BD
+        self.autenticar(self.ext1_user)
+        mis_inv = self.client.get('/api/mis-invitaciones/').data
+        self.assertEqual(len(mis_inv), 1)
+        self.assertEqual(mis_inv[0]['invitacion_id'], inv_id)
+
+        # Externo 2 no puede aceptar por ID (anti-IDOR)
+        self.autenticar(self.ext2_user)
+        res_idor = self.client.post(
+            f'/api/invitaciones-expositor/id/{inv_id}/aceptar/',
+            {'tema_propuesto': 'Hack', 'objetivo_platica': 'IDOR'},
+            format='json',
+        )
+        self.assertEqual(res_idor.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Profe revoca una segunda invitación y al abrirla responde 410 enlace_revocado
+        self.autenticar(self.profe_user)
+        res_inv2 = self.client.post(f'/api/actividades/{foro.id}/invitaciones/', {}, format='json')
+        inv2_id = res_inv2.data['invitacion']['invitacion_id']
+        tok2 = res_inv2.data['token']
+
+        res_rev = self.client.patch(
+            f'/api/invitaciones-expositor/id/{inv2_id}/revocar/',
+            {'motivo_revocacion': 'Enlace compartido por error'},
+            format='json',
+        )
+        self.assertEqual(res_rev.status_code, status.HTTP_200_OK)
+
+        self.autenticar(self.ext2_user)
+        res_gone = self.client.get(f'/api/invitaciones-expositor/{tok2}/')
+        self.assertEqual(res_gone.status_code, status.HTTP_410_GONE)
+        self.assertEqual(res_gone.data['codigo'], 'enlace_revocado')
+
+

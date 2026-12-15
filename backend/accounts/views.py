@@ -1,6 +1,6 @@
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import Q, Sum
+from django.db.models import Q, Sum, Count
 from rest_framework import generics, status
 from rest_framework.response import Response
 from rest_framework.permissions import AllowAny
@@ -13,7 +13,8 @@ from google.oauth2 import id_token
 from .serializers import GoogleAuthSerializer, CompletarPerfilSerializer, PerfilUpdateSerializer,HorarioClaseSerializer, VincularHorarioSerializer, SuperAdminPrivilegioSerializer
 from .models import Usuario, Alumno, Instructor, Externo, HorarioClase, VinculoAlumno
 from .permissions import EsSuperAdmin
-from events.niveles import obtener_resumen_nivel_usuario
+from events.invitaciones import obtener_estado_externo_payload
+from events.niveles import obtener_resumen_nivel_usuario, TURNOS_ETIQUETAS, calcular_nivel_desde_xp
 from events.models import Actividad, ActividadExpositor, ActividadResponsable, AsistenciaActividad, Folio, HistorialXP, InscripcionMacro, InvitacionExpositor, MacroEvento, Notificacion, SolicitudExpositor
 #Libreria para crear un JSON Web Token (JWT)
 from rest_framework_simplejwt.tokens import RefreshToken
@@ -119,6 +120,15 @@ class GoogleLoginView(generics.CreateAPIView):
             # Generamos los tokens de sesión de nuestro backend (JWT)
             refresh = RefreshToken.for_user(user)
             token_acceso = str(refresh.access_token)
+
+            turno_actual = None
+            mostrar_banner_turno = False
+            if (user.rol or '').capitalize() == 'Alumno' and hasattr(user, 'alumno'):
+                turno_actual = user.alumno.turno
+                mostrar_banner_turno = turno_actual == 'no_definido'
+            info_externo = None
+            if (user.rol or '').capitalize() == 'Externo' and hasattr(user, 'externo'):
+                info_externo = obtener_estado_externo_payload(user.externo)
             
             return Response({
                 "mensaje": "Autenticación exitosa",
@@ -128,6 +138,12 @@ class GoogleLoginView(generics.CreateAPIView):
                 "Nuevo": necesita_onboarding,
                 "es_superadmin": user.is_superuser,
                 "nivel": obtener_resumen_nivel_usuario(user),
+                "turno": turno_actual,
+                "mostrar_banner_turno": mostrar_banner_turno,
+                "estado_integracion": info_externo["estado_integracion"] if info_externo else None,
+                "estado_integracion_etiqueta": info_externo["estado_integracion_etiqueta"] if info_externo else None,
+                "puede_ver_catalogo": True if (user.is_superuser or info_externo is None) else info_externo["puede_ver_catalogo"],
+                "mensaje_estado_externo": info_externo["mensaje_estado_externo"] if info_externo else None,
                 "token": token_acceso,
                 "refresh": str(refresh),
                 "expira_en_segundos": int(settings.SIMPLE_JWT['ACCESS_TOKEN_LIFETIME'].total_seconds()),
@@ -182,7 +198,6 @@ class RenovarTokenView(TokenRefreshView):
             status=status.HTTP_200_OK
         )
 
-
 class CompletarPerfilView(APIView):
     # Se exige el token JWT: Si la petición no trae un token válido, 
     # Django la rechaza automáticamente con un error 401 Unauthorized.
@@ -227,6 +242,7 @@ class CompletarPerfilView(APIView):
                         usuario=user,
                         defaults={
                             'numero_control': num_control_limpio,
+                            'turno': safe_data.get('turno') or 'no_definido',
                             'procedencia': procedencia_final
                         }
                     )
@@ -285,7 +301,20 @@ class CompletarPerfilView(APIView):
             "mensaje": "Perfil completado exitosamente",
             "rol_confirmado": user.rol,
             "nombre_actualizado": user.nombre_completo,
-            "es_superadmin": user.is_superuser
+            "es_superadmin": user.is_superuser,
+            "turno": user.alumno.turno if rol == 'Alumno' and hasattr(user, 'alumno') else None,
+            "numero_control": (
+                user.externo.numero_control if rol == 'Externo' and hasattr(user, 'externo')
+                else (user.alumno.numero_control if rol == 'Alumno' and hasattr(user, 'alumno')
+                      else (user.instructor.numero_control if rol == 'Instructor' and hasattr(user, 'instructor') else None))
+            ),
+            "estado_integracion": (
+                user.externo.estado_integracion if rol == 'Externo' and hasattr(user, 'externo') else None
+            ),
+            "puede_ver_catalogo": (
+                obtener_estado_externo_payload(user.externo)["puede_ver_catalogo"]
+                if rol == 'Externo' and hasattr(user, 'externo') else True
+            ),
         }, status=status.HTTP_200_OK)
 
 class MiPerfilView(APIView):
@@ -308,6 +337,9 @@ class MiPerfilView(APIView):
                 alumno = Alumno.objects.get(usuario=user)
                 data['numero_control'] = alumno.numero_control
                 data['procedencia'] = alumno.procedencia
+                data['turno'] = alumno.turno
+                data['turno_etiqueta'] = TURNOS_ETIQUETAS.get(alumno.turno, 'No definido')
+                data['mostrar_banner_turno'] = alumno.turno == 'no_definido'
                 
             elif rol == 'Instructor':
                 instructor = Instructor.objects.get(usuario=user)
@@ -322,6 +354,7 @@ class MiPerfilView(APIView):
                 data['numero_control'] = externo.numero_control # Es el U+UUID
                 data['tipo_experiencia'] = externo.tipo_experiencia
                 data['organizacion'] = externo.organizacion
+                data.update(obtener_estado_externo_payload(externo))
             else:
                 return Response({"error": "Rol de usuario no válido"}, status=status.HTTP_400_BAD_REQUEST)
         except (Alumno.DoesNotExist, Instructor.DoesNotExist, Externo.DoesNotExist):
@@ -357,6 +390,9 @@ class MiPerfilView(APIView):
             if rol == 'Alumno':
                 alumno = Alumno.objects.get(usuario=user)
                 alumno.procedencia = procedencia_final or alumno.procedencia
+                if 'turno' in safe_data:
+                    # FR-007: actualizar turno no altera ni cancela inscripciones o asistencias previas
+                    alumno.turno = safe_data['turno']
                 alumno.save()
             elif rol == 'Instructor':
                 instructor = Instructor.objects.get(usuario=user)
@@ -762,8 +798,40 @@ class SuperAdminDashboardView(APIView):
             usuarios_qs = usuarios_qs.filter(rol__iexact=filtro_rol)
 
         # Construyo el directorio con la información de la tarjeta y la ficha para el menú de 3 puntos (...)
+        usuarios_lista = list(usuarios_qs)
+        usuario_ids = [u.id for u in usuarios_lista]
+
+        # Pre-agregaciones sin N+1 para métricas reales de XP y actividades
+        xp_por_usuario = {
+            fila['usuario_id']: fila['total'] or 0
+            for fila in HistorialXP.objects.filter(usuario_id__in=usuario_ids)
+            .values('usuario_id')
+            .annotate(total=Sum('cantidad'))
+        }
+        macros_por_usuario = {
+            fila['usuario_id']: fila['total']
+            for fila in InscripcionMacro.objects.filter(usuario_id__in=usuario_ids)
+            .values('usuario_id')
+            .annotate(total=Count('id'))
+        }
+        actividades_por_usuario = {}
+        for fila in (
+            AsistenciaActividad.objects.filter(usuario_id__in=usuario_ids)
+            .values('usuario_id', 'actividad__tipo')
+            .annotate(total=Count('id'))
+        ):
+            uid = fila['usuario_id']
+            bucket = actividades_por_usuario.setdefault(uid, {'cursos': 0, 'talleres': 0, 'foros': 0})
+            tipo_act = (fila['actividad__tipo'] or '').lower()
+            if tipo_act == 'curso':
+                bucket['cursos'] += fila['total']
+            elif tipo_act == 'taller':
+                bucket['talleres'] += fila['total']
+            elif tipo_act in ('foro', 'exposicion'):
+                bucket['foros'] += fila['total']
+
         directorio = []
-        for u in usuarios_qs:
+        for u in usuarios_lista:
             numero_control = None
             info_personal = {}
 
@@ -776,6 +844,8 @@ class SuperAdminDashboardView(APIView):
                 )
                 info_personal = {
                     "procedencia": u.alumno.procedencia,
+                    "turno": u.alumno.turno,
+                    "turno_etiqueta": TURNOS_ETIQUETAS.get(u.alumno.turno, 'No definido'),
                     "profesor_actual": profe_vinculado,
                 }
             elif hasattr(u, 'instructor'):
@@ -791,7 +861,20 @@ class SuperAdminDashboardView(APIView):
                 info_personal = {
                     "tipo_experiencia": u.externo.tipo_experiencia,
                     "organizacion": u.externo.organizacion,
+                    "estado_integracion": u.externo.estado_integracion,
                 }
+
+            rol_cap = (u.rol or '').capitalize()
+            if rol_cap == 'Alumno':
+                xp_real = xp_por_usuario.get(u.id, 0)
+                _, nivel_etiqueta, _ = calcular_nivel_desde_xp(xp_real)
+                xp_es_negativo = xp_real < 0
+            else:
+                xp_real = 0
+                nivel_etiqueta = 'Avanzado'
+                xp_es_negativo = False
+
+            conteos_act = actividades_por_usuario.get(u.id, {'cursos': 0, 'talleres': 0, 'foros': 0})
 
             directorio.append({
                 "usuario_id": u.id,
@@ -806,12 +889,14 @@ class SuperAdminDashboardView(APIView):
                 # Ficha detallada para el menú de los tres puntos (...)
                 "detalles_perfil": info_personal,
                 "resumen_actividades": {
-                    "xp_total": 0,
-                    "nivel": "Principiante",
-                    "total_macro_eventos": 0,
-                    "total_cursos": 0,
-                    "total_talleres": 0,
-                    "total_exposiciones": 0
+                    "xp_total": xp_real,
+                    "xp_es_negativo": xp_es_negativo,
+                    "nivel": nivel_etiqueta,
+                    "total_macro_eventos": macros_por_usuario.get(u.id, 0),
+                    "total_cursos": conteos_act['cursos'],
+                    "total_talleres": conteos_act['talleres'],
+                    "total_foros": conteos_act['foros'],
+                    "total_exposiciones": conteos_act['foros'],
                 }
             })
 
@@ -885,5 +970,49 @@ class SuperAdminUsuarioDetailView(APIView):
                 "usuario_id": usuario_objetivo.id,
                 "activo": usuario_objetivo.is_active,
             },
+            status=status.HTTP_200_OK
+        )
+
+class ExternoIntegrarseView(APIView):
+    """
+    Permite a un usuario Externo en estado 'invitado_integracion'
+    confirmar su incorporación definitiva a Comunidad UNIX ('integrado').
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        if (request.user.rol or '').capitalize() != 'Externo':
+            return Response(
+                {"error": "Esta acción es exclusiva para usuarios con rol Externo."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        try:
+            externo = Externo.objects.get(usuario=request.user)
+        except Externo.DoesNotExist:
+            return Response({"error": "Perfil de externo no encontrado."}, status=status.HTTP_404_NOT_FOUND)
+
+        if externo.estado_integracion == 'integrado':
+            payload = obtener_estado_externo_payload(externo)
+            return Response(
+                {"mensaje": "Tu cuenta ya se encuentra integrada a Comunidad UNIX.", **payload},
+                status=status.HTTP_200_OK
+            )
+
+        if externo.estado_integracion != 'invitado_integracion':
+            return Response(
+                {
+                    "error": "Aún no puedes integrarte al catálogo completo; primero debes concluir tu actividad asignada.",
+                    "codigo": "externo_pendiente_de_actividad",
+                    **obtener_estado_externo_payload(externo),
+                },
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        externo.estado_integracion = 'integrado'
+        externo.save(update_fields=['estado_integracion'])
+        payload = obtener_estado_externo_payload(externo)
+        return Response(
+            {"mensaje": "¡Bienvenido oficialmente a Comunidad UNIX!", **payload},
             status=status.HTTP_200_OK
         )

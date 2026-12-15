@@ -1,5 +1,7 @@
 from rest_framework import serializers
 
+TURNOS_ALUMNO_VALIDOS = ('am', 'pm', 'mixto', 'no_definido')
+
 class GoogleAuthSerializer(serializers.Serializer):
     # Flutter nos mandará un token cifrado kilométrico
     id_token = serializers.CharField(write_only=True)
@@ -16,6 +18,8 @@ class CompletarPerfilSerializer(serializers.Serializer):
         # Si viene un rol en minúscula, lo capitalizamos ('alumno' -> 'Alumno')
         if 'rol' in mutable_data and isinstance(mutable_data['rol'], str):
             mutable_data['rol'] = mutable_data['rol'].capitalize()
+        if 'turno' in mutable_data and isinstance(mutable_data['turno'], str):
+            mutable_data['turno'] = mutable_data['turno'].strip().lower()
             
         # Le pasamos los datos arreglados al validador normal
         return super().to_internal_value(mutable_data)
@@ -32,6 +36,7 @@ class CompletarPerfilSerializer(serializers.Serializer):
     numero_control = serializers.CharField(max_length=50, required=False, allow_blank=True)
     procedencia = serializers.CharField(max_length=100, required=False, allow_blank=True)
     nombre_institucion = serializers.CharField(max_length=100, required=False, allow_blank=True)
+    turno = serializers.ChoiceField(choices=TURNOS_ALUMNO_VALIDOS, required=False, default='no_definido')
     
     # Campos exclusivos de Instructor
     departamento = serializers.CharField(max_length=100, required=False, allow_blank=True)
@@ -44,12 +49,18 @@ class CompletarPerfilSerializer(serializers.Serializer):
     organizacion = serializers.CharField(max_length=100, required=False, allow_blank=True)
 
 class PerfilUpdateSerializer(serializers.Serializer):
+    def to_internal_value(self, data):
+        mutable_data = data.copy() if hasattr(data, 'copy') else dict(data)
+        if 'turno' in mutable_data and isinstance(mutable_data['turno'], str):
+            mutable_data['turno'] = mutable_data['turno'].strip().lower()
+        return super().to_internal_value(mutable_data)
     # Expongo únicamente los campos permitidos para edición (bloqueo email y numero_control)
     nombre_completo = serializers.CharField(max_length=255, required=False, allow_blank=True)
     
     # Campos editables para Alumno e Instructor
     procedencia = serializers.CharField(max_length=100, required=False, allow_blank=True)
     nombre_institucion = serializers.CharField(max_length=100, required=False, allow_blank=True)
+    turno = serializers.ChoiceField(choices=TURNOS_ALUMNO_VALIDOS, required=False)
     
     # Campos editables exclusivos de Instructor
     departamento = serializers.CharField(max_length=100, required=False, allow_blank=True)

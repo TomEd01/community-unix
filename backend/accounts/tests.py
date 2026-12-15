@@ -8,6 +8,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 
 from .models import Alumno, Externo, HorarioClase, Instructor, Usuario, VinculoAlumno
 from events.tests import asegurar_tablas_events_en_memoria
+from events.models import Actividad, AsistenciaActividad, HistorialXP, InscripcionMacro, MacroEvento
 
 REST_SIN_THROTTLE = {
     **settings.REST_FRAMEWORK,
@@ -387,3 +388,155 @@ class EliminacionHibridaYDesactivacionTests(AccountsBaseTestCase):
         res_ref = self.client.post('/api/auth/token/refresh/', {'refresh': str(refresh_objetivo)}, format='json')
         self.assertEqual(res_ref.status_code, status.HTTP_401_UNAUTHORIZED)
         self.assertEqual(res_ref.data['codigo'], 'cuenta_desactivada')
+
+
+class BE04TurnoDashboardYExternoReadOnlyTests(AccountsBaseTestCase):
+    def test_turno_en_onboarding_y_mi_perfil_get_patch(self):
+        user = Usuario.objects.create_user(email='turno@cancun.tecnm.mx', nombre_completo='Alumno Turno')
+        self.autenticar(user)
+
+        # Sin enviar turno -> default 'no_definido'
+        res_onb = self.client.post(
+            '/api/auth/completar_perfil/',
+            {'rol': 'Alumno', 'numero_control': '21530401', 'procedencia': 'ITC'},
+            format='json',
+        )
+        self.assertEqual(res_onb.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_onb.data['turno'], 'no_definido')
+
+        # GET muestra turno 'no_definido' y activa mostrar_banner_turno
+        res_get = self.client.get('/api/auth/perfil/me/')
+        self.assertEqual(res_get.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_get.data['turno'], 'no_definido')
+        self.assertTrue(res_get.data['mostrar_banner_turno'])
+
+        # PATCH con turno inválido -> 400
+        res_bad = self.client.patch('/api/auth/perfil/me/', {'turno': 'nocturno'}, format='json')
+        self.assertEqual(res_bad.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # PATCH válido a 'PM' (case-insensitive) -> apaga banner
+        res_ok = self.client.patch('/api/auth/perfil/me/', {'turno': 'PM'}, format='json')
+        self.assertEqual(res_ok.status_code, status.HTTP_200_OK)
+
+        res_get2 = self.client.get('/api/auth/perfil/me/')
+        self.assertEqual(res_get2.data['turno'], 'pm')
+        self.assertFalse(res_get2.data['mostrar_banner_turno'])
+
+    def test_externo_numero_control_es_automatico_11_chars_y_no_editable(self):
+        user = Usuario.objects.create_user(email='ext.ro@empresa.com', nombre_completo='Externo Solo Lectura')
+        self.autenticar(user)
+
+        # Aunque envíe un numero_control manual en onboarding, el backend lo ignora y autogenera U + 10 dígitos
+        res_onb = self.client.post(
+            '/api/auth/completar_perfil/',
+            {
+                'rol': 'Externo',
+                'numero_control': 'HACKED99999',
+                'tipo_experiencia': 'Trabajo en el sector',
+                'organizacion': 'Empresa X',
+            },
+            format='json',
+        )
+        self.assertEqual(res_onb.status_code, status.HTTP_200_OK)
+        ext = Externo.objects.get(usuario=user)
+        self.assertNotEqual(ext.numero_control, 'HACKED99999')
+        self.assertTrue(ext.numero_control.startswith('U'))
+        self.assertEqual(len(ext.numero_control), 11)
+        id_original = ext.numero_control
+
+        # Intentar cambiarlo en PATCH /perfil/me/ tampoco lo modifica
+        res_patch = self.client.patch(
+            '/api/auth/perfil/me/',
+            {'numero_control': 'OTRO1234567', 'organizacion': 'Empresa Y'},
+            format='json',
+        )
+        self.assertEqual(res_patch.status_code, status.HTTP_200_OK)
+        ext.refresh_from_db()
+        self.assertEqual(ext.numero_control, id_original)
+        self.assertEqual(ext.organizacion, 'Empresa Y')
+
+    def test_superadmin_dashboard_devuelve_xp_real_y_conteos_reales(self):
+        admin, inst = self.crear_instructor(email='adm.dash@cancun.tecnm.mx', num_control='ADM-D4')
+        admin.is_superuser = True
+        admin.save()
+
+        alumno_user, _ = self.crear_alumno(email='al.dash@cancun.tecnm.mx', num_control='21530499')
+        evento = MacroEvento.objects.create(titulo='Semana Dash', estado='publicado', creado_por=admin)
+        curso = Actividad.objects.create(
+            macro_evento=evento, titulo='Curso 1', tipo='Curso', estado='publicada',
+            instructor=inst, instructor_respaldo=inst, creado_por=admin,
+        )
+        taller = Actividad.objects.create(
+            macro_evento=evento, titulo='Taller 1', tipo='Taller', estado='publicada',
+            instructor=inst, instructor_respaldo=inst, creado_por=admin,
+        )
+        foro = Actividad.objects.create(
+            macro_evento=evento, titulo='Foro 1', tipo='Foro', estado='publicada',
+            instructor=inst, instructor_respaldo=inst, creado_por=admin,
+        )
+
+        InscripcionMacro.objects.create(usuario=alumno_user, macro_evento=evento)
+        AsistenciaActividad.objects.create(usuario=alumno_user, actividad=curso, estado='terminado')
+        AsistenciaActividad.objects.create(usuario=alumno_user, actividad=taller, estado='asistido')
+        AsistenciaActividad.objects.create(usuario=alumno_user, actividad=foro, estado='asistido')
+        HistorialXP.objects.create(
+            usuario=alumno_user, cantidad=-195, tipo='penalizacion_inasistencia',
+            clave_idempotencia='pen-dash-1', descripcion='Inasistencia',
+        )
+
+        self.autenticar(admin)
+        res = self.client.get('/api/auth/superadmin/dashboard/?q=21530499')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(res.data['usuarios']), 1)
+
+        ficha = res.data['usuarios'][0]
+        resumen = ficha['resumen_actividades']
+        self.assertEqual(resumen['xp_total'], -195)
+        self.assertTrue(resumen['xp_es_negativo'])
+        self.assertEqual(resumen['nivel'], 'Básico')
+        self.assertEqual(resumen['total_macro_eventos'], 1)
+        self.assertEqual(resumen['total_cursos'], 1)
+        self.assertEqual(resumen['total_talleres'], 1)
+        self.assertEqual(resumen['total_foros'], 1)
+        self.assertEqual(ficha['detalles_perfil']['turno'], 'no_definido')
+
+
+class BE05EstadoExternoEIntegracionTests(AccountsBaseTestCase):
+    def test_externo_perfil_expone_estado_integracion_y_permiso_catalogo(self):
+        user, ext = self.crear_externo(email='ext.est@empresa.com')
+        self.autenticar(user)
+
+        res = self.client.get('/api/auth/perfil/me/')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.data['estado_integracion'], 'en_espera_asignacion')
+        self.assertFalse(res.data['puede_ver_catalogo'])
+        self.assertIn('Estamos esperando que te asignen una actividad', res.data['mensaje_estado_externo'])
+
+        ext.estado_integracion = 'invitado_integracion'
+        ext.save(update_fields=['estado_integracion'])
+
+        res2 = self.client.get('/api/auth/perfil/me/')
+        self.assertTrue(res2.data['puede_ver_catalogo'])
+        self.assertIn('Terminaste tu actividad', res2.data['mensaje_estado_externo'])
+
+    def test_externo_integrarse_transicion_y_bloqueos(self):
+        user, ext = self.crear_externo(email='ext.int@empresa.com')
+        self.autenticar(user)
+
+        # En espera -> 403
+        res_block = self.client.post('/api/auth/externo/integrarse/')
+        self.assertEqual(res_block.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(res_block.data['codigo'], 'externo_pendiente_de_actividad')
+
+        # En invitado_integracion -> 200 y pasa a 'integrado'
+        ext.estado_integracion = 'invitado_integracion'
+        ext.save(update_fields=['estado_integracion'])
+
+        res_ok = self.client.post('/api/auth/externo/integrarse/')
+        self.assertEqual(res_ok.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_ok.data['estado_integracion'], 'integrado')
+        self.assertTrue(res_ok.data['puede_ver_catalogo'])
+        ext.refresh_from_db()
+        self.assertEqual(ext.estado_integracion, 'integrado')
+
+
