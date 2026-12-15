@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import '../theme/unix_theme.dart';
 import 'api.dart';
@@ -161,6 +162,89 @@ class _EventApplicationsState extends State<EventApplications> {
     }
   }
 
+  bool get _canAssign {
+    final type = PortalApi.apiType(widget.event['tipo']);
+    final state = (_response?['actividad_estado'] ?? widget.event['estado'])
+        .toString().toLowerCase();
+    return !_busy &&
+        !_loading &&
+        _error == null &&
+        widget.event['solo_lectura'] != true &&
+        !['finalizado', 'finalizada', 'cancelado', 'cancelada'].contains(state) &&
+        (type == 'foro' || type == 'taller') &&
+        (int.tryParse('${_response?['cupos_disponibles']}') ?? 0) > 0;
+  }
+
+  Future<void> _assignSpeaker() async {
+    final activityId = widget.event['id'];
+    if (activityId == null || !_canAssign) return;
+
+    final formKey = GlobalKey<FormState>();
+    var input = '';
+    final userId = await showDialog<int>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Asignar expositor'),
+        content: Form(
+          key: formKey,
+          child: TextFormField(
+            autofocus: true,
+            keyboardType: TextInputType.number,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+            decoration: const InputDecoration(
+              labelText: 'ID de usuario',
+              helperText: 'Alumno o Externo · ID interno de la cuenta',
+              helperMaxLines: 2,
+            ),
+            onChanged: (value) => input = value,
+            validator: (value) {
+              final id = int.tryParse(value ?? '');
+              return id == null || id <= 0 ? 'Ingresa un ID válido.' : null;
+            },
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Volver'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (formKey.currentState?.validate() == true) {
+                Navigator.pop(dialogContext, int.parse(input));
+              }
+            },
+            child: const Text('Asignar'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || userId == null || !_canAssign) return;
+
+    setState(() => _busy = true);
+    try {
+      final result = await PortalApi.adminRequest(
+        '/actividades/$activityId/expositores/',
+        method: 'POST',
+        data: {'usuario_id': userId},
+      );
+      if (!mounted) return;
+      await _load();
+      if (mounted) {
+        notice(context, result is Map
+            ? result['mensaje']?.toString() ?? 'Expositor asignado.'
+            : 'Expositor asignado.');
+      }
+    } catch (e) {
+      if (mounted) {
+        notice(context, errorText(e));
+        await _load();
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _review(Object id, String action) async {
     if (_busy || _loading || widget.event['solo_lectura'] == true) return;
     final confirmed = await showDialog<bool>(
@@ -219,6 +303,15 @@ class _EventApplicationsState extends State<EventApplications> {
               approved: d['expositores_aprobados'], available: d['cupos_disponibles']),
             const SizedBox(height: 16),
             Text('Estado: $state'),
+            if (_canAssign)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  onPressed: _assignSpeaker,
+                  icon: const Icon(Icons.person_add_alt_1),
+                  label: const Text('Asignar expositor'),
+                ),
+              ),
             const SizedBox(height: 12),
           ],
           TextField(

@@ -42,6 +42,12 @@ class _AlumnoPerfilPageState extends State<AlumnoPerfilPage> {
   bool _busy = false;
   bool _loaded = false;
   String? _error;
+  bool _deletionBlockedByXp = false;
+
+  static const _negativeXpMessage =
+      'Regulariza tu saldo a 0 XP o más para eliminar tu cuenta.';
+
+  bool get _canDeleteAccount => _canEdit && !_deletionBlockedByXp;
 
   bool get _canEdit => _loaded && !_loading && !_busy;
 
@@ -137,6 +143,13 @@ class _AlumnoPerfilPageState extends State<AlumnoPerfilPage> {
       throw Exception('Tu sesión venció. Cierra sesión y vuelve a ingresar.');
     }
 
+    if (method == 'DELETE' &&
+        response.statusCode == 403 &&
+        body['codigo'] == 'saldo_xp_negativo') {
+      if (mounted) setState(() => _deletionBlockedByXp = true);
+      throw Exception(body['error'] ?? _negativeXpMessage);
+    }
+
     if (response.statusCode < 200 || response.statusCode >= 300) {
       final message =
           body['error'] ??
@@ -184,6 +197,10 @@ class _AlumnoPerfilPageState extends State<AlumnoPerfilPage> {
 
       setState(() {
         _perfil = data;
+        final nivel = data['nivel'];
+        final saldo = nivel is Map ? nivel['xp_total'] : data['xp_total'];
+        final xp = num.tryParse(saldo?.toString() ?? '');
+        _deletionBlockedByXp = xp != null && xp < 0;
         _nameController.text = _dato('nombre_completo');
         _procedenciaController.text = _dato('procedencia');
         _loaded = true;
@@ -321,7 +338,7 @@ class _AlumnoPerfilPageState extends State<AlumnoPerfilPage> {
   }
 
   Future<void> _deleteAccount() async {
-    if (!_canEdit) return;
+    if (!_canDeleteAccount) return;
     setState(() => _busy = true);
 
     try {
@@ -857,9 +874,16 @@ class _AlumnoPerfilPageState extends State<AlumnoPerfilPage> {
             'y no se puede deshacer.',
             style: TextStyle(color: _muted, fontSize: 12, height: 1.5),
           ),
+          if (_deletionBlockedByXp) ...[
+            const SizedBox(height: 10),
+            Text(
+              _negativeXpMessage,
+              style: TextStyle(color: _red, fontSize: 12),
+            ),
+          ],
           SizedBox(height: 17),
           OutlinedButton.icon(
-            onPressed: _canEdit ? _deleteAccount : null,
+            onPressed: _canDeleteAccount ? _deleteAccount : null,
             icon: Icon(Icons.delete_outline_rounded, size: 20),
             label: Text(
               'Eliminar cuenta',
@@ -868,7 +892,7 @@ class _AlumnoPerfilPageState extends State<AlumnoPerfilPage> {
             style: OutlinedButton.styleFrom(
               foregroundColor: _red,
               disabledForegroundColor: _muted,
-              side: BorderSide(color: _canEdit ? _red : _border),
+              side: BorderSide(color: _canDeleteAccount ? _red : _border),
               minimumSize: Size(0, 48),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(10),

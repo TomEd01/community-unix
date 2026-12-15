@@ -34,7 +34,7 @@ class _AdminUsuariosPageState extends State<AdminUsuariosPage> {
   String? _error;
 
   bool _cargando = true;
-  bool _eliminando = false;
+  bool _desactivando = false;
   bool _otorgandoPermisos = false;
 
   // Evita que una respuesta vieja de búsqueda reemplace una más reciente.
@@ -275,8 +275,8 @@ class _AdminUsuariosPageState extends State<AdminUsuariosPage> {
   ) async {
     if (opcion == 'detalles') {
       await _mostrarDetalles(usuario);
-    } else if (opcion == 'eliminar') {
-      await _confirmarEliminar(usuario);
+    } else if (opcion == 'desactivar') {
+      await _confirmarDesactivacion(usuario);
     }
   }
 
@@ -434,9 +434,9 @@ class _AdminUsuariosPageState extends State<AdminUsuariosPage> {
                   ),
 
                   OutlinedButton.icon(
-                    onPressed: () {
-                      Navigator.of(dialogContext).pop('eliminar');
-                    },
+                    onPressed: usuario['activo'] == false || _desactivando
+                        ? null
+                        : () => Navigator.of(dialogContext).pop('desactivar'),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: AdminStyle.red,
                       side: BorderSide(color: AdminStyle.red, width: 1.5),
@@ -448,8 +448,8 @@ class _AdminUsuariosPageState extends State<AdminUsuariosPage> {
                         borderRadius: BorderRadius.circular(10),
                       ),
                     ),
-                    icon: Icon(Icons.delete_outline),
-                    label: Text('Eliminar cuenta'),
+                    icon: Icon(Icons.person_off_outlined),
+                    label: Text('Desactivar cuenta'),
                   ),
                 ],
               ),
@@ -459,18 +459,18 @@ class _AdminUsuariosPageState extends State<AdminUsuariosPage> {
       },
     );
 
-    // Si seleccionó eliminar, abre la confirmación existente.
+    // Abre la confirmación de desactivación.
     if (!mounted) return;
 
-    if (accion == 'eliminar') {
-      await _confirmarEliminar(usuario);
+    if (accion == 'desactivar') {
+      await _confirmarDesactivacion(usuario);
     } else if (accion == 'hacer_admin') {
       await _confirmarSuperAdmin(usuario);
     }
   }
 
   Future<void> _confirmarSuperAdmin(Map<String, dynamic> usuario) async {
-    if (_otorgandoPermisos || _eliminando) return;
+    if (_otorgandoPermisos || _desactivando) return;
     final id = _idUsuario(usuario);
     final nombre = _nombreUsuario(usuario);
     final nombreVisible = nombre.isEmpty ? 'este usuario' : nombre;
@@ -618,15 +618,15 @@ class _AdminUsuariosPageState extends State<AdminUsuariosPage> {
     return texto.isEmpty ? 'No disponible' : texto;
   }
 
-  Future<void> _confirmarEliminar(Map<String, dynamic> usuario) async {
-    if (_eliminando) return;
+  Future<void> _confirmarDesactivacion(Map<String, dynamic> usuario) async {
+    if (_desactivando || usuario['activo'] == false) return;
 
     final id = _idUsuario(usuario);
 
     if (id.isEmpty) {
       _mostrarMensaje(
         'El servidor no devolvió el ID del usuario. '
-        'No se puede realizar la eliminación.',
+        'No se puede desactivar la cuenta.',
       );
       return;
     }
@@ -640,11 +640,11 @@ class _AdminUsuariosPageState extends State<AdminUsuariosPage> {
         UnixTheme.watch(dialogContext);
         return AlertDialog(
           backgroundColor: AdminStyle.card,
-          title: Text('Eliminar usuario'),
+          title: Text('Desactivar cuenta'),
           content: Text(
-            '¿Deseas eliminar a $nombreVisible?\n\n'
-            'Esta acción eliminará la cuenta según las reglas '
-            'del backend y puede ser permanente.',
+            '¿Deseas desactivar la cuenta de $nombreVisible?\n\n'
+            'La persona perderá el acceso a la plataforma. '
+            'Sus datos se conservarán.',
           ),
           actions: [
             TextButton(
@@ -661,21 +661,21 @@ class _AdminUsuariosPageState extends State<AdminUsuariosPage> {
               onPressed: () {
                 Navigator.of(dialogContext).pop(true);
               },
-              child: Text('Eliminar'),
+              child: Text('Desactivar'),
             ),
           ],
         );
       },
     );
 
-    if (!mounted || confirmado != true) return;
+    if (!mounted || confirmado != true || _desactivando) return;
 
-    await _eliminarUsuario(id);
+    await _desactivarUsuario(id);
   }
 
-  Future<void> _eliminarUsuario(String id) async {
+  Future<void> _desactivarUsuario(String id) async {
     setState(() {
-      _eliminando = true;
+      _desactivando = true;
     });
 
     try {
@@ -695,11 +695,11 @@ class _AdminUsuariosPageState extends State<AdminUsuariosPage> {
       }
 
       if (response.statusCode == 403) {
-        throw Exception('No tienes permiso para eliminar este usuario.');
+        throw Exception('No tienes permiso para desactivar esta cuenta.');
       }
 
       if (response.statusCode == 404) {
-        throw Exception('No se encontró el usuario o la ruta de eliminación.');
+        throw Exception('No se encontró la cuenta o la ruta de desactivación.');
       }
 
       if (response.statusCode < 200 || response.statusCode >= 300) {
@@ -718,14 +718,14 @@ class _AdminUsuariosPageState extends State<AdminUsuariosPage> {
         throw Exception(
           detalle.isNotEmpty
               ? detalle
-              : 'No se pudo eliminar el usuario. '
+              : 'No se pudo desactivar la cuenta. '
                     'Código: ${response.statusCode}.',
         );
       }
 
       if (!mounted) return;
 
-      _mostrarMensaje('Usuario eliminado correctamente.');
+      _mostrarMensaje('Cuenta desactivada correctamente.');
 
       // Recarga la lista real desde Django.
       await _cargarUsuarios();
@@ -736,7 +736,7 @@ class _AdminUsuariosPageState extends State<AdminUsuariosPage> {
     } finally {
       if (mounted) {
         setState(() {
-          _eliminando = false;
+          _desactivando = false;
         });
       }
     }
@@ -897,7 +897,7 @@ class _AdminUsuariosPageState extends State<AdminUsuariosPage> {
           ),
           trailing: PopupMenuButton<String>(
             tooltip: 'Opciones del usuario',
-            enabled: !_eliminando,
+            enabled: !_desactivando,
             onSelected: (opcion) {
               _abrirOpciones(usuario, opcion);
             },
@@ -907,9 +907,10 @@ class _AdminUsuariosPageState extends State<AdminUsuariosPage> {
                 child: Text('Ver detalles'),
               ),
               PopupMenuItem<String>(
-                value: 'eliminar',
+                value: 'desactivar',
+                enabled: activo != false,
                 child: Text(
-                  'Eliminar usuario',
+                  'Desactivar cuenta',
                   style: TextStyle(color: AdminStyle.red),
                 ),
               ),
