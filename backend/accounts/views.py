@@ -13,6 +13,7 @@ from google.oauth2 import id_token
 from .serializers import GoogleAuthSerializer, CompletarPerfilSerializer, PerfilUpdateSerializer,HorarioClaseSerializer, VincularHorarioSerializer, SuperAdminPrivilegioSerializer
 from .models import Usuario, Alumno, Instructor, Externo, HorarioClase, VinculoAlumno
 from .permissions import EsSuperAdmin
+from events.invitaciones import obtener_estado_externo_payload
 from events.niveles import obtener_resumen_nivel_usuario, TURNOS_ETIQUETAS, calcular_nivel_desde_xp
 from events.models import Actividad, ActividadExpositor, ActividadResponsable, AsistenciaActividad, Folio, HistorialXP, InscripcionMacro, InvitacionExpositor, MacroEvento, Notificacion, SolicitudExpositor
 #Libreria para crear un JSON Web Token (JWT)
@@ -125,6 +126,9 @@ class GoogleLoginView(generics.CreateAPIView):
             if (user.rol or '').capitalize() == 'Alumno' and hasattr(user, 'alumno'):
                 turno_actual = user.alumno.turno
                 mostrar_banner_turno = turno_actual == 'no_definido'
+            info_externo = None
+            if (user.rol or '').capitalize() == 'Externo' and hasattr(user, 'externo'):
+                info_externo = obtener_estado_externo_payload(user.externo)
             
             return Response({
                 "mensaje": "Autenticación exitosa",
@@ -136,6 +140,10 @@ class GoogleLoginView(generics.CreateAPIView):
                 "nivel": obtener_resumen_nivel_usuario(user),
                 "turno": turno_actual,
                 "mostrar_banner_turno": mostrar_banner_turno,
+                "estado_integracion": info_externo["estado_integracion"] if info_externo else None,
+                "estado_integracion_etiqueta": info_externo["estado_integracion_etiqueta"] if info_externo else None,
+                "puede_ver_catalogo": True if (user.is_superuser or info_externo is None) else info_externo["puede_ver_catalogo"],
+                "mensaje_estado_externo": info_externo["mensaje_estado_externo"] if info_externo else None,
                 "token": token_acceso,
                 "refresh": str(refresh),
                 "expira_en_segundos": int(settings.SIMPLE_JWT['ACCESS_TOKEN_LIFETIME'].total_seconds()),
@@ -189,7 +197,6 @@ class RenovarTokenView(TokenRefreshView):
             },
             status=status.HTTP_200_OK
         )
-
 
 class CompletarPerfilView(APIView):
     # Se exige el token JWT: Si la petición no trae un token válido, 
@@ -301,6 +308,13 @@ class CompletarPerfilView(APIView):
                 else (user.alumno.numero_control if rol == 'Alumno' and hasattr(user, 'alumno')
                       else (user.instructor.numero_control if rol == 'Instructor' and hasattr(user, 'instructor') else None))
             ),
+            "estado_integracion": (
+                user.externo.estado_integracion if rol == 'Externo' and hasattr(user, 'externo') else None
+            ),
+            "puede_ver_catalogo": (
+                obtener_estado_externo_payload(user.externo)["puede_ver_catalogo"]
+                if rol == 'Externo' and hasattr(user, 'externo') else True
+            ),
         }, status=status.HTTP_200_OK)
 
 class MiPerfilView(APIView):
@@ -340,6 +354,7 @@ class MiPerfilView(APIView):
                 data['numero_control'] = externo.numero_control # Es el U+UUID
                 data['tipo_experiencia'] = externo.tipo_experiencia
                 data['organizacion'] = externo.organizacion
+                data.update(obtener_estado_externo_payload(externo))
             else:
                 return Response({"error": "Rol de usuario no válido"}, status=status.HTTP_400_BAD_REQUEST)
         except (Alumno.DoesNotExist, Instructor.DoesNotExist, Externo.DoesNotExist):
@@ -890,6 +905,7 @@ class SuperAdminDashboardView(APIView):
             "metricas": metricas,
             "usuarios": directorio
         }, status=status.HTTP_200_OK)
+
 class SuperAdminUsuarioDetailView(APIView):
     permission_classes = [IsAuthenticated, EsSuperAdmin]
 
@@ -954,5 +970,49 @@ class SuperAdminUsuarioDetailView(APIView):
                 "usuario_id": usuario_objetivo.id,
                 "activo": usuario_objetivo.is_active,
             },
+            status=status.HTTP_200_OK
+        )
+
+class ExternoIntegrarseView(APIView):
+    """
+    Permite a un usuario Externo en estado 'invitado_integracion'
+    confirmar su incorporación definitiva a Comunidad UNIX ('integrado').
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        if (request.user.rol or '').capitalize() != 'Externo':
+            return Response(
+                {"error": "Esta acción es exclusiva para usuarios con rol Externo."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        try:
+            externo = Externo.objects.get(usuario=request.user)
+        except Externo.DoesNotExist:
+            return Response({"error": "Perfil de externo no encontrado."}, status=status.HTTP_404_NOT_FOUND)
+
+        if externo.estado_integracion == 'integrado':
+            payload = obtener_estado_externo_payload(externo)
+            return Response(
+                {"mensaje": "Tu cuenta ya se encuentra integrada a Comunidad UNIX.", **payload},
+                status=status.HTTP_200_OK
+            )
+
+        if externo.estado_integracion != 'invitado_integracion':
+            return Response(
+                {
+                    "error": "Aún no puedes integrarte al catálogo completo; primero debes concluir tu actividad asignada.",
+                    "codigo": "externo_pendiente_de_actividad",
+                    **obtener_estado_externo_payload(externo),
+                },
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        externo.estado_integracion = 'integrado'
+        externo.save(update_fields=['estado_integracion'])
+        payload = obtener_estado_externo_payload(externo)
+        return Response(
+            {"mensaje": "¡Bienvenido oficialmente a Comunidad UNIX!", **payload},
             status=status.HTTP_200_OK
         )
