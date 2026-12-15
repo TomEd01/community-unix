@@ -499,3 +499,44 @@ class BE04TurnoDashboardYExternoReadOnlyTests(AccountsBaseTestCase):
         self.assertEqual(resumen['total_talleres'], 1)
         self.assertEqual(resumen['total_foros'], 1)
         self.assertEqual(ficha['detalles_perfil']['turno'], 'no_definido')
+
+
+class BE05EstadoExternoEIntegracionTests(AccountsBaseTestCase):
+    def test_externo_perfil_expone_estado_integracion_y_permiso_catalogo(self):
+        user, ext = self.crear_externo(email='ext.est@empresa.com')
+        self.autenticar(user)
+
+        res = self.client.get('/api/auth/perfil/me/')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.data['estado_integracion'], 'en_espera_asignacion')
+        self.assertFalse(res.data['puede_ver_catalogo'])
+        self.assertIn('Estamos esperando que te asignen una actividad', res.data['mensaje_estado_externo'])
+
+        ext.estado_integracion = 'invitado_integracion'
+        ext.save(update_fields=['estado_integracion'])
+
+        res2 = self.client.get('/api/auth/perfil/me/')
+        self.assertTrue(res2.data['puede_ver_catalogo'])
+        self.assertIn('Terminaste tu actividad', res2.data['mensaje_estado_externo'])
+
+    def test_externo_integrarse_transicion_y_bloqueos(self):
+        user, ext = self.crear_externo(email='ext.int@empresa.com')
+        self.autenticar(user)
+
+        # En espera -> 403
+        res_block = self.client.post('/api/auth/externo/integrarse/')
+        self.assertEqual(res_block.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(res_block.data['codigo'], 'externo_pendiente_de_actividad')
+
+        # En invitado_integracion -> 200 y pasa a 'integrado'
+        ext.estado_integracion = 'invitado_integracion'
+        ext.save(update_fields=['estado_integracion'])
+
+        res_ok = self.client.post('/api/auth/externo/integrarse/')
+        self.assertEqual(res_ok.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_ok.data['estado_integracion'], 'integrado')
+        self.assertTrue(res_ok.data['puede_ver_catalogo'])
+        ext.refresh_from_db()
+        self.assertEqual(ext.estado_integracion, 'integrado')
+
+
