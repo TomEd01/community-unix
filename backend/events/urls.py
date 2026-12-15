@@ -13,7 +13,14 @@ from .views import (
     MisSolicitudesExpositorView,
     GestionSolicitudesActividadView,
     RevisarSolicitudExpositorView,
-    AsignarExpositorManualView
+    AsignarExpositorManualView,
+    BuscarCandidatosExpositorView,
+    ActividadInvitacionesView,
+    RevocarInvitacionExpositorView,
+    InvitacionExpositorTokenView,
+    AceptarInvitacionPorTokenView,
+    MisInvitacionesExpositorView,
+    AceptarInvitacionPorIdView,
 )
 
 urlpatterns = [
@@ -36,4 +43,13 @@ urlpatterns = [
     path('actividades/<uuid:actividad_id>/solicitudes/', GestionSolicitudesActividadView.as_view(), name='gestion-solicitudes-actividad'),
     path('solicitudes/<uuid:solicitud_id>/revisar/', RevisarSolicitudExpositorView.as_view(), name='revisar-solicitud-expositor'),
     path('actividades/<uuid:actividad_id>/expositores/', AsignarExpositorManualView.as_view(), name='asignar-expositor-manual'),
+
+    # Buscador de candidatos e invitaciones de un solo uso para Externos
+    path('actividades/<uuid:actividad_id>/candidatos-expositor/', BuscarCandidatosExpositorView.as_view(), name='buscar-candidatos-expositor'),
+    path('actividades/<uuid:actividad_id>/invitaciones/', ActividadInvitacionesView.as_view(), name='actividad-invitaciones'),
+    path('mis-invitaciones/', MisInvitacionesExpositorView.as_view(), name='mis-invitaciones-expositor'),
+    path('invitaciones-expositor/id/<uuid:invitacion_id>/revocar/', RevocarInvitacionExpositorView.as_view(), name='revocar-invitacion-expositor'),
+    path('invitaciones-expositor/id/<uuid:invitacion_id>/aceptar/', AceptarInvitacionPorIdView.as_view(), name='aceptar-invitacion-por-id'),
+    path('invitaciones-expositor/<str:token>/', InvitacionExpositorTokenView.as_view(), name='consultar-invitacion-token'),
+    path('invitaciones-expositor/<str:token>/aceptar/', AceptarInvitacionPorTokenView.as_view(), name='aceptar-invitacion-token'),
 ]
