@@ -9,7 +9,7 @@ from rest_framework.response import Response
 from accounts.permissions import EsSuperAdmin
 from accounts.models import Usuario, Instructor, Alumno, Externo
 from .catalogos import LUGARES_ITC
-from .models import MacroEvento, Actividad, ActividadResponsable, ActividadExpositor, SolicitudExpositor, Notificacion
+from .models import MacroEvento, Actividad, ActividadResponsable, ActividadExpositor, SolicitudExpositor, Notificacion, InvitacionExpositor
 from .serializers import (
     SuperAdminMacroEventoSerializer,
     SuperAdminActividadSerializer,
@@ -23,6 +23,8 @@ from .serializers import (
     ESTADOS_ACTIVIDAD_VALIDOS_DB,
     ESTADOS_MACRO_EVENTO_VALIDOS,
     DIFICULTADES_VALIDAS,
+    CrearInvitacionExpositorSerializer,
+    RevocarInvitacionExpositorSerializer,
 )
 from .niveles import (
     evaluar_elegibilidad_actividad,
@@ -32,6 +34,16 @@ from .niveles import (
     obtener_turno_usuario,
     clasificar_turno_actividad,
     actividad_es_visible_para_turno
+)
+from .invitaciones import(
+    ESTADOS_EXTERNO_CON_CATALOGO,
+    caducar_invitaciones_activas_de_actividades,
+    calcular_expiracion_invitacion,
+    generar_token_invitacion,
+    hashear_token_invitacion,
+    obtener_estado_externo_payload,
+    promover_externos_a_invitado_integracion,
+    verificar_hash_token
 )
 
 CONTENEDOR_GENERAL_TITULO = "Actividades Generales UNIX"
@@ -105,6 +117,15 @@ def queryset_actividades_visibles(user):
 
     if user.is_superuser:
         return qs
+
+    if (user.rol or '').capitalize() == 'Externo':
+        estado_ext = user.externo.estado_integracion if hasattr(user, 'externo') else 'en_espera_asignacion'
+        if estado_ext == 'en_espera_asignacion':
+            return qs.none()
+        if estado_ext == 'asignado':
+            return qs.filter(
+                Q(expositores_asignados__usuario=user) | Q(responsables__usuario=user)
+            ).distinct()
 
     es_borrador_propio = Q(estado='borrador') & (
         Q(instructor__usuario=user)
@@ -628,6 +649,228 @@ def obtener_prefetch_expositores():
         to_attr='expositores_asignados_list'
     )
 
+def _serializar_invitacion(inv, incluir_actividad=True):
+    data = {
+        "invitacion_id": str(inv.id),
+        "actividad_id": str(inv.actividad_id),
+        "estado": inv.estado,
+        "usuario_invitado_id": inv.usuario_invitado_id,
+        "usuario_reclamante_id": inv.usuario_reclamante_id,
+        "primer_acceso_at": inv.primer_acceso_at,
+        "consumido_at": inv.consumido_at,
+        "expires_at": inv.expires_at,
+        "revocado_at": inv.revocado_at,
+        "motivo_revocacion": inv.motivo_revocacion,
+        "created_at": inv.created_at,
+    }
+    if incluir_actividad and inv.actividad_id:
+        act = inv.actividad
+        data["actividad"] = {
+            "actividad_id": str(act.id),
+            "titulo": act.titulo,
+            "descripcion": act.descripcion,
+            "tipo": tipo_para_frontend(act.tipo),
+            "estado": estado_actividad_para_frontend(act.estado),
+            "fecha_inicio": act.fecha_inicio,
+            "fecha_fin": act.fecha_fin,
+            "lugar": act.lugar,
+            "macro_evento_id": str(act.macro_evento_id),
+            "macro_evento_titulo": act.macro_evento.titulo if act.macro_evento_id else None,
+            "macro_evento_estado": act.macro_evento.estado if act.macro_evento_id else None,
+        }
+    return data
+
+
+def _validar_y_reclamar_invitacion(invitacion, actividad, user, permitir_consumida_propia=False):
+    """
+    Aplica en orden estricto las reglas DEC-036 y DEC-040 dentro de una transacción activa:
+    1. Revocada -> 410
+    2. Consumida -> 200 (mismo usuario en GET) / 409 (mismo en POST) / 403 enlace_un_solo_uso (tercero)
+    3. Borrador (padre o actividad) -> 409 enlace_no_activo SIN consumir ni registrar primer acceso
+    4. Caducada (TTL o salida de reclutando en padre/actividad) -> 410 enlace_caducado
+    5. Propiedad de un solo uso -> 403 enlace_un_solo_uso (tercero) o enlace_solo_externos (otro rol)
+    6. Cupo disponible (< 10) -> 409 cupo_expositores_lleno
+    7. Reclamo atómico del primer Externo + notificación interna de respaldo (sin token plano)
+    """
+    ahora = timezone.now()
+    es_subevento = bool(actividad.macro_evento and actividad.macro_evento.titulo != CONTENEDOR_GENERAL_TITULO)
+
+    if invitacion.estado == 'revocada':
+        return Response(
+            {"error": "Este enlace de invitación fue revocado.", "codigo": "enlace_revocado"},
+            status=status.HTTP_410_GONE,
+        )
+
+    if invitacion.estado == 'consumida':
+        if invitacion.usuario_reclamante_id == user.id:
+            if permitir_consumida_propia:
+                return None
+            return Response(
+                {"error": "Ya completaste tu registro con esta invitación.", "codigo": "invitacion_ya_completada"},
+                status=status.HTTP_409_CONFLICT,
+            )
+        return Response(
+            {"error": "Este enlace es de un solo uso y ya fue utilizado por otro usuario.", "codigo": "enlace_un_solo_uso"},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    # DEC-040: Protección en Borrador ANTES de reclamar o caducar
+    if actividad.estado == 'borrador' or (es_subevento and actividad.macro_evento.estado == 'borrador'):
+        return Response(
+            {
+                "error": "Este enlace aún no está activo porque el evento o la actividad siguen en borrador.",
+                "codigo": "enlace_no_activo",
+            },
+            status=status.HTTP_409_CONFLICT,
+        )
+
+    # DEC-040: Caducidad automática por TTL o por salir de 'reclutando'
+    padre_fuera_reclutando = es_subevento and actividad.macro_evento.estado != 'reclutando'
+    if (
+        invitacion.estado == 'caducada'
+        or ahora > invitacion.expires_at
+        or actividad.estado != 'reclutando'
+        or padre_fuera_reclutando
+    ):
+        if invitacion.estado in ('pendiente', 'reclamada'):
+            invitacion.estado = 'caducada'
+            invitacion.save(update_fields=['estado'])
+        return Response(
+            {"error": "Este enlace de invitación ha caducado.", "codigo": "enlace_caducado"},
+            status=status.HTTP_410_GONE,
+        )
+
+    # DEC-036: Validación de titularidad (un solo uso)
+    if invitacion.usuario_invitado_id and invitacion.usuario_invitado_id != user.id:
+        return Response(
+            {"error": "Este enlace es de un solo uso y pertenece a otro usuario.", "codigo": "enlace_un_solo_uso"},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    if invitacion.usuario_reclamante_id and invitacion.usuario_reclamante_id != user.id:
+        return Response(
+            {"error": "Este enlace es de un solo uso y ya está siendo utilizado por otro usuario.", "codigo": "enlace_un_solo_uso"},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    if (user.rol or '').capitalize() != 'Externo':
+        return Response(
+            {"error": "Este enlace de invitación es exclusivo para usuarios con rol Externo.", "codigo": "enlace_solo_externos"},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    if ActividadExpositor.objects.filter(actividad=actividad).count() >= LIMITE_EXPOSITORES:
+        return Response(
+            {"error": f"Esta actividad ya alcanzó el cupo máximo de {LIMITE_EXPOSITORES} expositores.", "codigo": "cupo_expositores_lleno"},
+            status=status.HTTP_409_CONFLICT,
+        )
+
+    # Primer acceso válido: fija atómicamente al Externo y crea respaldo en notificaciones
+    if invitacion.usuario_reclamante_id is None:
+        invitacion.usuario_reclamante = user
+        invitacion.primer_acceso_at = ahora
+        invitacion.estado = 'reclamada'
+        invitacion.save(update_fields=['usuario_reclamante', 'primer_acceso_at', 'estado'])
+        crear_notificacion_idempotente(
+            usuario=user,
+            tipo='invitacion_expositor',
+            titulo=f"Invitación como expositor: {actividad.titulo}",
+            mensaje=f"Tienes una invitación activa para completar tu registro como expositor en '{actividad.titulo}'.",
+            clave_idempotencia=f"inv-exp:{invitacion.id}:usuario:{user.id}",
+            actividad=actividad,
+            macro_evento=actividad.macro_evento,
+        )
+
+    return None
+
+
+def _ejecutar_auto_aprobacion_invitacion(invitacion, actividad, user, safe_data):
+    """Auto-aprueba atómicamente al Externo en actividad_expositores (DEC-032)."""
+    if ActividadExpositor.objects.filter(actividad=actividad, usuario=user).exists():
+        return Response(
+            {"error": "Ya estás registrado como expositor en esta actividad."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    aprobadas_previas = ActividadExpositor.objects.filter(actividad=actividad).count()
+    if aprobadas_previas >= LIMITE_EXPOSITORES:
+        return Response(
+            {"error": f"Esta actividad ya alcanzó el cupo máximo de {LIMITE_EXPOSITORES} expositores.", "codigo": "cupo_expositores_lleno"},
+            status=status.HTTP_409_CONFLICT,
+        )
+
+    ahora = timezone.now()
+    solicitud, _ = SolicitudExpositor.objects.update_or_create(
+        actividad=actividad,
+        usuario=user,
+        defaults={
+            "tema_propuesto": safe_data['tema_propuesto'],
+            "objetivo_platica": safe_data['objetivo_platica'],
+            "experiencia": safe_data['experiencia'],
+            "estado": 'aprobada',
+            "revisado_por": invitacion.creado_por,
+            "revisado_at": ahora,
+        },
+    )
+
+    # origen='invitacion' exige solicitud=None por constraint actividad_expositores_origen_ck
+    registro = ActividadExpositor.objects.create(
+        actividad=actividad,
+        usuario=user,
+        origen='invitacion',
+        solicitud=None,
+        asignado_por=invitacion.creado_por,
+    )
+
+    invitacion.estado = 'consumida'
+    invitacion.consumido_at = ahora
+    invitacion.solicitud = solicitud
+    invitacion.save(update_fields=['estado', 'consumido_at', 'solicitud'])
+
+    estado_ext_payload = None
+    if hasattr(user, 'externo'):
+        if user.externo.estado_integracion == 'en_espera_asignacion':
+            user.externo.estado_integracion = 'asignado'
+            user.externo.save(update_fields=['estado_integracion'])
+        estado_ext_payload = obtener_estado_externo_payload(user.externo)
+
+    crear_notificacion_idempotente(
+        usuario=user,
+        tipo='solicitud_aprobada',
+        titulo=f"Participación confirmada: {actividad.titulo}",
+        mensaje=f"Tu registro por invitación como expositor en '{actividad.titulo}' fue aprobado automáticamente.",
+        clave_idempotencia=f"inv-exp:{invitacion.id}:aprobada",
+        actividad=actividad,
+        macro_evento=actividad.macro_evento,
+    )
+
+    aprobadas_actuales = aprobadas_previas + 1
+    auto_rechazadas = 0
+    if aprobadas_actuales >= LIMITE_EXPOSITORES:
+        auto_rechazadas = rechazar_solicitudes_pendientes_con_notificacion(
+            actividad, invitacion.creado_por, ahora, f"cupo completo ({LIMITE_EXPOSITORES}/{LIMITE_EXPOSITORES})"
+        )
+
+    solicitud = SolicitudExpositor.objects.select_related(
+        'actividad', 'usuario__alumno', 'usuario__externo', 'revisado_por'
+    ).get(id=solicitud.id)
+
+    return Response(
+        {
+            "mensaje": f"Tu participación como expositor en '{actividad.titulo}' fue aprobada automáticamente.",
+            "expositor_registro_id": registro.id,
+            "origen": registro.origen,
+            "actividad_id": str(actividad.id),
+            "actividad_estado": estado_actividad_para_frontend(actividad.estado),
+            "expositores_aprobados": aprobadas_actuales,
+            "cupos_disponibles": max(LIMITE_EXPOSITORES - aprobadas_actuales, 0),
+            "auto_rechazadas": auto_rechazadas,
+            "estado_externo": estado_ext_payload,
+            "solicitud": serializar_solicitud(solicitud),
+        },
+        status=status.HTTP_201_CREATED,
+    )
+
 # Catálogo de sedes y buscador de encargados (solo profesores)
 class SuperAdminCatalogosEventoView(APIView):
     permission_classes = [IsAuthenticated, EsSuperAdmin]
@@ -885,6 +1128,7 @@ class SuperAdminMacroEventoDetailView(APIView):
 
         # Aplico los cambios únicamente a los campos que fueron enviados en la petición
         with transaction.atomic():
+            estado_anterior_ev = evento.estado
             evento = MacroEvento.objects.select_for_update().get(id=macro_evento_id)
             se_finaliza = safe_data.get('estado') == 'finalizado'
 
@@ -972,6 +1216,11 @@ class SuperAdminMacroEventoDetailView(APIView):
 
             evento.save()
 
+            # Si el padre salió de 'reclutando' (y no a 'borrador'), caduca las invitaciones externas de sus hijas
+            if estado_anterior_ev == 'reclutando' and evento.estado in ('publicado', 'finalizado', 'cancelado'):
+                ids_hijas = list(evento.actividades.values_list('id', flat=True))
+                caducar_invitaciones_activas_de_actividades(ids_hijas)
+
             # Transiciones selectivas al finalizar Evento Padre (DEC-038)
             if se_finaliza:
                 solicitudes_rechazadas = 0
@@ -987,6 +1236,9 @@ class SuperAdminMacroEventoDetailView(APIView):
                 if ids_presenciales_activos:
                     # Cierra inscripciones sin tocar fecha_fin, preservando ventana de +24 h
                     evento.actividades.filter(id__in=ids_presenciales_activos).update(estado='finalizada')
+                    promover_externos_a_invitado_integracion(
+                        [a for a in hijas_afectadas if a.id in ids_presenciales_activos]
+                    )
 
                 resumen_cierre = {
                     "reclutando_canceladas": len(ids_reclutando),
@@ -1021,6 +1273,11 @@ class SuperAdminMacroEventoDetailView(APIView):
 
         evento.estado = 'cancelado'
         evento.save(update_fields=['estado'])
+
+        caducar_invitaciones_activas_de_actividades(
+            list(evento.actividades.values_list('id', flat=True))
+        )
+
         return Response(
             {
                 "mensaje": f"El evento '{evento.titulo}' fue marcado como cancelado conservando su historial.",
@@ -1300,6 +1557,11 @@ class SuperAdminActividadDetailView(APIView):
                 auto_rechazadas = rechazar_solicitudes_pendientes_con_notificacion(
                     actividad, request.user, timezone.now(), "la actividad pasó a estado Publicado"
                 )
+            if estado_anterior == 'reclutando' and actividad.estado in ('publicada', 'en_curso', 'finalizada', 'cancelada'):
+                caducar_invitaciones_activas_de_actividades([actividad.id])
+
+            if estado_anterior != 'finalizada' and actividad.estado == 'finalizada':
+                promover_externos_a_invitado_integracion([actividad])
 
         actividad = Actividad.objects.select_related(
             'macro_evento', 'instructor__usuario', 'instructor_respaldo__usuario'
@@ -1332,6 +1594,8 @@ class SuperAdminActividadDetailView(APIView):
 
         actividad.estado = 'cancelada'
         actividad.save(update_fields=['estado'])
+        caducar_invitaciones_activas_de_actividades([actividad.id])
+
         return Response(
             {
                 "mensaje": f"La actividad '{actividad.titulo}' fue marcada como cancelada conservando su historial.",
@@ -1370,6 +1634,15 @@ class CatalogoMacroEventosView(APIView):
         ).order_by('-created_at')
 
         if not user.is_superuser:
+            if (user.rol or '').capitalize() == 'Externo':
+                estado_ext = user.externo.estado_integracion if hasattr(user, 'externo') else 'en_espera_asignacion'
+                if estado_ext == 'en_espera_asignacion':
+                    return Response([], status=status.HTTP_200_OK)
+                if estado_ext == 'asignado':
+                    eventos = eventos.filter(
+                        Q(actividades__expositores_asignados__usuario=user)
+                        | Q(actividades__responsables__usuario=user)
+                    ).distinct()
             rol_usuario = (user.rol or '').capitalize()
             condicion_borrador = (
                 Q(estado='borrador')
@@ -1449,6 +1722,17 @@ class DetalleMacroEventoPublicoView(APIView):
             ).get(id=macro_evento_id)
         except MacroEvento.DoesNotExist:
             return Response({"error": "El evento no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+        if not user.is_superuser and (user.rol or '').capitalize() == 'Externo':
+            estado_ext = user.externo.estado_integracion if hasattr(user, 'externo') else 'en_espera_asignacion'
+            if estado_ext == 'en_espera_asignacion' or (estado_ext == 'asignado' and not evento.subeventos_visibles):
+                return Response(
+                    {
+                        "error": "Tu perfil externo aún no tiene acceso al catálogo completo.",
+                        "codigo": "externo_sin_acceso_catalogo",
+                    },
+                    status=status.HTTP_403_FORBIDDEN
+                )
 
         rol_usuario = (user.rol or '').capitalize()
         puede_ver_borrador = (
@@ -2056,4 +2340,342 @@ class AsignarExpositorManualView(APIView):
             "cupos_disponibles": max(LIMITE_EXPOSITORES - aprobadas_actuales, 0),
             "auto_rechazadas": auto_rechazadas,
         }, status=status.HTTP_201_CREATED)
-    
+
+class BuscarCandidatosExpositorView(APIView):
+    """
+    FR-036 / BE-05: Buscador de alumnos y externos activos para que Super Admin o un
+    responsable autorizado invite o asigne manualmente a una actividad.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, actividad_id):
+        try:
+            actividad = Actividad.objects.select_related(
+                'instructor__usuario', 'instructor_respaldo__usuario'
+            ).prefetch_related(obtener_prefetch_responsables()).get(id=actividad_id)
+        except Actividad.DoesNotExist:
+            return Response({"error": "La actividad no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+        if not puede_gestionar_actividad(request.user, actividad):
+            return Response(
+                {"error": "No tienes permiso para buscar candidatos para esta actividad."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        busqueda = (request.query_params.get('q') or '').strip()
+        filtro_rol = (request.query_params.get('rol') or 'todos').strip().lower()
+
+        qs = Usuario.objects.filter(
+            is_active=True,
+            rol__in=['Alumno', 'Externo'],
+        ).select_related('alumno', 'externo').order_by('nombre_completo')
+
+        if filtro_rol == 'alumno':
+            qs = qs.filter(rol='Alumno')
+        elif filtro_rol == 'externo':
+            qs = qs.filter(rol='Externo')
+        elif filtro_rol != 'todos':
+            return Response(
+                {"error": "Filtro de rol inválido. Usa: todos, alumno o externo."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if busqueda:
+            qs = qs.filter(
+                Q(nombre_completo__icontains=busqueda)
+                | Q(email__icontains=busqueda)
+                | Q(alumno__numero_control__icontains=busqueda)
+                | Q(externo__numero_control__icontains=busqueda)
+            )
+
+        expositores_ids = set(
+            ActividadExpositor.objects.filter(actividad=actividad).values_list('usuario_id', flat=True)
+        )
+
+        candidatos = []
+        for u in qs[:30]:
+            item = {
+                "usuario_id": u.id,
+                "nombre_completo": u.nombre_completo,
+                "email": u.email,
+                "rol": u.rol,
+                "numero_control": obtener_numero_control_usuario(u) or "Sin ID",
+                "ya_es_expositor": u.id in expositores_ids,
+            }
+            if u.rol == 'Externo' and hasattr(u, 'externo'):
+                item["estado_integracion"] = u.externo.estado_integracion
+                item["organizacion"] = u.externo.organizacion
+            candidatos.append(item)
+
+        return Response(candidatos, status=status.HTTP_200_OK)
+
+
+class ActividadInvitacionesView(APIView):
+    """Genera y lista enlaces de invitación de un solo uso para Talleres y Foros en reclutando."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, actividad_id):
+        try:
+            actividad = Actividad.objects.select_related(
+                'macro_evento', 'instructor__usuario', 'instructor_respaldo__usuario'
+            ).prefetch_related(obtener_prefetch_responsables()).get(id=actividad_id)
+        except Actividad.DoesNotExist:
+            return Response({"error": "La actividad no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+        if not puede_gestionar_actividad(request.user, actividad):
+            return Response(
+                {"error": "No tienes permiso para ver las invitaciones de esta actividad."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        invitaciones = InvitacionExpositor.objects.filter(actividad=actividad).select_related(
+            'actividad__macro_evento'
+        ).order_by('-created_at')
+
+        return Response([_serializar_invitacion(inv, incluir_actividad=False) for inv in invitaciones], status=status.HTTP_200_OK)
+
+    def post(self, request, actividad_id):
+        serializer = CrearInvitacionExpositorSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        safe_data = serializer.validated_data
+
+        with transaction.atomic():
+            try:
+                actividad = Actividad.objects.select_for_update().select_related(
+                    'macro_evento'
+                ).get(id=actividad_id)
+            except Actividad.DoesNotExist:
+                return Response({"error": "La actividad no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+            if not puede_gestionar_actividad(request.user, actividad):
+                return Response(
+                    {"error": "Solo Super Admin o un responsable autorizado puede emitir invitaciones."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            if actividad.tipo not in ['Taller', 'Foro']:
+                return Response(
+                    {"error": "Las invitaciones de expositor solo aplican a Talleres y Foros.", "codigo": "curso_no_admite_invitacion"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            es_subevento = bool(actividad.macro_evento and actividad.macro_evento.titulo != CONTENEDOR_GENERAL_TITULO)
+            if actividad.estado == 'borrador' or (es_subevento and actividad.macro_evento.estado == 'borrador'):
+                return Response(
+                    {"error": "No se pueden emitir enlaces mientras el evento o la actividad estén en borrador.", "codigo": "actividad_en_borrador"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            if actividad.estado != 'reclutando' or (es_subevento and actividad.macro_evento.estado != 'reclutando'):
+                return Response(
+                    {"error": "Solo se pueden emitir invitaciones cuando la actividad (y su Evento Padre) están en estado Reclutando.", "codigo": "reclutamiento_cerrado"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            if ActividadExpositor.objects.filter(actividad=actividad).count() >= LIMITE_EXPOSITORES:
+                return Response(
+                    {"error": f"Esta actividad ya alcanzó el cupo máximo de {LIMITE_EXPOSITORES} expositores.", "codigo": "cupo_expositores_lleno"},
+                    status=status.HTTP_409_CONFLICT,
+                )
+
+            usuario_invitado = None
+            if safe_data.get('usuario_invitado_id'):
+                try:
+                    usuario_invitado = Usuario.objects.get(
+                        id=safe_data['usuario_invitado_id'], is_active=True
+                    )
+                except Usuario.DoesNotExist:
+                    return Response({"error": "El usuario invitado no existe o está inactivo."}, status=status.HTTP_404_NOT_FOUND)
+
+                if (usuario_invitado.rol or '').capitalize() != 'Externo':
+                    return Response(
+                        {"error": "Las invitaciones por enlace de un solo uso están reservadas para usuarios con rol Externo."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
+                if ActividadExpositor.objects.filter(actividad=actividad, usuario=usuario_invitado).exists():
+                    return Response(
+                        {"error": "Este externo ya está asignado como expositor en la actividad."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
+            raw_token, token_hash = generar_token_invitacion()
+            expires_at = calcular_expiracion_invitacion(safe_data.get('horas_vigencia', 168))
+
+            invitacion = InvitacionExpositor.objects.create(
+                actividad=actividad,
+                token_hash=token_hash,
+                estado='pendiente',
+                usuario_invitado=usuario_invitado,
+                expires_at=expires_at,
+                creado_por=request.user,
+            )
+
+            # Respaldo interno en notificaciones (sin almacenar el token plano en PostgreSQL)
+            if usuario_invitado is not None:
+                crear_notificacion_idempotente(
+                    usuario=usuario_invitado,
+                    tipo='invitacion_expositor',
+                    titulo=f"Invitación como expositor: {actividad.titulo}",
+                    mensaje=f"{request.user.nombre_completo} te invitó a participar como expositor en '{actividad.titulo}'. Ingresa a tus invitaciones para completar tu registro.",
+                    clave_idempotencia=f"inv-exp:{invitacion.id}:usuario:{usuario_invitado.id}",
+                    actividad=actividad,
+                    macro_evento=actividad.macro_evento,
+                )
+
+        return Response(
+            {
+                "mensaje": "Enlace de invitación generado correctamente. Guárdalo o compártelo ahora; por seguridad no volverá a mostrarse.",
+                "token": raw_token,
+                "ruta_relativa": f"/invitacion-expositor/{raw_token}",
+                "invitacion": _serializar_invitacion(invitacion),
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class RevocarInvitacionExpositorView(APIView):
+    """Revoca manualmente una invitación activa antes de su consumo."""
+    permission_classes = [IsAuthenticated]
+
+    def patch(self, request, invitacion_id):
+        serializer = RevocarInvitacionExpositorSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        motivo = serializer.validated_data.get('motivo_revocacion') or 'Revocada administrativamente'
+
+        with transaction.atomic():
+            invitacion = InvitacionExpositor.objects.select_for_update().filter(id=invitacion_id).first()
+            if not invitacion:
+                return Response({"error": "La invitación no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+            actividad = Actividad.objects.select_related(
+                'instructor__usuario', 'instructor_respaldo__usuario'
+            ).get(id=invitacion.actividad_id)
+
+            if not puede_gestionar_actividad(request.user, actividad):
+                return Response({"error": "No tienes permiso para revocar esta invitación."}, status=status.HTTP_403_FORBIDDEN)
+
+            if invitacion.estado not in ('pendiente', 'reclamada'):
+                return Response(
+                    {"error": f"No se puede revocar una invitación en estado '{invitacion.estado}'."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            invitacion.estado = 'revocada'
+            invitacion.revocado_at = timezone.now()
+            invitacion.revocado_por = request.user
+            invitacion.motivo_revocacion = motivo
+            invitacion.save(update_fields=['estado', 'revocado_at', 'revocado_por', 'motivo_revocacion'])
+
+        return Response(
+            {"mensaje": "Invitación revocada correctamente.", "invitacion": _serializar_invitacion(invitacion, incluir_actividad=False)},
+            status=status.HTTP_200_OK,
+        )
+
+
+class InvitacionExpositorTokenView(APIView):
+    """
+    DEC-036 / DEC-040: Consulta y reclama (en el primer acceso válido) un enlace de un solo uso.
+    Tolera recargas del mismo Externo y bloquea terceros sin consumir si está en Borrador.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, token):
+        limpio = (token or '').strip()
+        if not limpio or len(limpio) > 200:
+            return Response({"error": "Enlace de invitación inválido.", "codigo": "enlace_invalido"}, status=status.HTTP_404_NOT_FOUND)
+
+        token_hash = hashear_token_invitacion(limpio)
+        with transaction.atomic():
+            invitacion = InvitacionExpositor.objects.select_for_update().filter(token_hash=token_hash).first()
+            if not invitacion or not verificar_hash_token(limpio, invitacion.token_hash):
+                return Response({"error": "Enlace de invitación inválido.", "codigo": "enlace_invalido"}, status=status.HTTP_404_NOT_FOUND)
+
+            actividad = Actividad.objects.select_for_update().select_related('macro_evento').get(id=invitacion.actividad_id)
+            err = _validar_y_reclamar_invitacion(invitacion, actividad, request.user, permitir_consumida_propia=True)
+            if err is not None:
+                return err
+
+        return Response(
+            {
+                "valida": True,
+                "ya_consumida": invitacion.estado == 'consumida',
+                "reclamada_por_mi": invitacion.usuario_reclamante_id == request.user.id,
+                "invitacion": _serializar_invitacion(invitacion),
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class AceptarInvitacionPorTokenView(APIView):
+    """DEC-032: Recibe el formulario del Externo con token válido y auto-aprueba su alta."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, token):
+        limpio = (token or '').strip()
+        if not limpio or len(limpio) > 200:
+            return Response({"error": "Enlace de invitación inválido.", "codigo": "enlace_invalido"}, status=status.HTTP_404_NOT_FOUND)
+
+        serializer = CrearSolicitudExpositorSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        safe_data = serializer.validated_data
+
+        token_hash = hashear_token_invitacion(limpio)
+        with transaction.atomic():
+            invitacion = InvitacionExpositor.objects.select_for_update().filter(token_hash=token_hash).first()
+            if not invitacion or not verificar_hash_token(limpio, invitacion.token_hash):
+                return Response({"error": "Enlace de invitación inválido.", "codigo": "enlace_invalido"}, status=status.HTTP_404_NOT_FOUND)
+
+            actividad = Actividad.objects.select_for_update().select_related('macro_evento').get(id=invitacion.actividad_id)
+            err = _validar_y_reclamar_invitacion(invitacion, actividad, request.user, permitir_consumida_propia=False)
+            if err is not None:
+                return err
+
+            return _ejecutar_auto_aprobacion_invitacion(invitacion, actividad, request.user, safe_data)
+
+
+class MisInvitacionesExpositorView(APIView):
+    """Respaldo interno para que un Externo consulte sus invitaciones vinculadas desde notificaciones."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        if (request.user.rol or '').capitalize() != 'Externo':
+            return Response(
+                {"error": "Esta consulta es exclusiva para usuarios con rol Externo."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        qs = InvitacionExpositor.objects.filter(
+            Q(usuario_invitado=request.user) | Q(usuario_reclamante=request.user)
+        ).select_related('actividad__macro_evento').order_by('-created_at')
+
+        return Response([_serializar_invitacion(inv) for inv in qs], status=status.HTTP_200_OK)
+
+
+class AceptarInvitacionPorIdView(APIView):
+    """Permite al Externo titular completar su registro desde su notificación interna sin exponer token plano."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, invitacion_id):
+        serializer = CrearSolicitudExpositorSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        safe_data = serializer.validated_data
+
+        with transaction.atomic():
+            invitacion = InvitacionExpositor.objects.select_for_update().filter(id=invitacion_id).first()
+            if not invitacion:
+                return Response({"error": "Invitación no encontrada."}, status=status.HTTP_404_NOT_FOUND)
+
+            # Protección anti-IDOR: solo el invitado o reclamante puede operar por UUID
+            if invitacion.usuario_invitado_id != request.user.id and invitacion.usuario_reclamante_id != request.user.id:
+                return Response(
+                    {"error": "Esta invitación pertenece a otro usuario.", "codigo": "enlace_un_solo_uso"},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            actividad = Actividad.objects.select_for_update().select_related('macro_evento').get(id=invitacion.actividad_id)
+            err = _validar_y_reclamar_invitacion(invitacion, actividad, request.user, permitir_consumida_propia=False)
+            if err is not None:
+                return err
+
+            return _ejecutar_auto_aprobacion_invitacion(invitacion, actividad, request.user, safe_data)
