@@ -6,6 +6,9 @@ from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
 from datetime import timedelta
 from django.utils import timezone
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from .niveles import obtener_resumen_nivel_usuario
 
 from accounts.models import Instructor, Usuario, Alumno, Externo
 from .models import (
@@ -614,3 +617,170 @@ class BE03ContratosEventosYConvocatoriaTests(APITestCase):
         self.assertEqual(res_man_ext.status_code, status.HTTP_201_CREATED)
         self.externo_user.externo.refresh_from_db()
         self.assertEqual(self.externo_user.externo.estado_integracion, 'asignado')
+
+
+@override_settings(REST_FRAMEWORK=REST_SIN_THROTTLE)
+class BE04NivelesXPNegativoYFiltroTurnoTests(APITestCase):
+    @classmethod
+    def setUpClass(cls):
+        asegurar_tablas_events_en_memoria()
+        super().setUpClass()
+
+    def setUp(self):
+        self.tz_cancun = ZoneInfo('America/Cancun')
+        self.admin = Usuario.objects.create_user(email='adm.be04@cancun.tecnm.mx', nombre_completo='Admin BE04')
+        self.admin.rol = 'Instructor'
+        self.admin.is_superuser = True
+        self.admin.save()
+        self.inst = Instructor.objects.create(
+            usuario=self.admin, numero_control='INS-B04', procedencia='ITC',
+            departamento='Sistemas', especialidad='UNIX', grado_academico='Maestría',
+        )
+
+        self.profe_user = Usuario.objects.create_user(email='doc.be04@cancun.tecnm.mx', nombre_completo='Docente Bypass')
+        self.profe_user.rol = 'Instructor'
+        self.profe_user.save()
+        Instructor.objects.create(
+            usuario=self.profe_user, numero_control='INS-D04', procedencia='ITC',
+            departamento='Sistemas', especialidad='Redes', grado_academico='Maestría',
+        )
+
+        self.externo_user = Usuario.objects.create_user(email='ext.be04@empresa.com', nombre_completo='Externo Bypass')
+        self.externo_user.rol = 'Externo'
+        self.externo_user.save()
+        Externo.objects.create(
+            usuario=self.externo_user,
+            tipo_experiencia='Trabajo en el sector',
+            organizacion='Tech',
+            estado_integracion='integrado',
+        )
+
+    def autenticar(self, user):
+        refresh = RefreshToken.for_user(user)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {refresh.access_token}')
+
+    def crear_alumno_con_turno(self, sufijo, turno='no_definido'):
+        u = Usuario.objects.create_user(email=f'al.{sufijo}@cancun.tecnm.mx', nombre_completo=f'Alumno {sufijo}')
+        u.rol = 'Alumno'
+        u.save()
+        Alumno.objects.create(usuario=u, numero_control=f'21534{sufijo}', procedencia='ITC', turno=turno)
+        return u
+
+    def test_umbrales_xp_incluyendo_negativo_y_elegibilidad_dificultad(self):
+        casos = [
+            (-195, 'basico', 'Básico', True, 487, True, False, False),
+            (0, 'basico', 'Básico', False, 487, True, False, False),
+            (486, 'basico', 'Básico', False, 487, True, False, False),
+            (487, 'intermedio', 'Intermedio', False, 1201, True, True, False),
+            (1200, 'intermedio', 'Intermedio', False, 1201, True, True, False),
+            (1201, 'avanzado', 'Avanzado', False, None, True, True, True),
+        ]
+
+        evento = MacroEvento.objects.create(
+            titulo='Ruta XP', estado='publicado', dificultad='avanzado', creado_por=self.admin
+        )
+        act_bas = Actividad.objects.create(
+            macro_evento=evento, titulo='Curso Basico', tipo='Curso', estado='publicada',
+            dificultad='basico', instructor=self.inst, instructor_respaldo=self.inst, creado_por=self.admin,
+        )
+        act_int = Actividad.objects.create(
+            macro_evento=evento, titulo='Curso Intermedio', tipo='Curso', estado='publicada',
+            dificultad='intermedio', instructor=self.inst, instructor_respaldo=self.inst, creado_por=self.admin,
+        )
+        act_adv = Actividad.objects.create(
+            macro_evento=evento, titulo='Curso Avanzado', tipo='Curso', estado='publicada',
+            dificultad='avanzado', instructor=self.inst, instructor_respaldo=self.inst, creado_por=self.admin,
+        )
+
+        for idx, (xp, cod, etiq, es_neg, sig, ok_bas, ok_int, ok_adv) in enumerate(casos):
+            al = self.crear_alumno_con_turno(f'xp{idx}', turno='mixto')
+            if xp != 0:
+                HistorialXP.objects.create(
+                    usuario=al, cantidad=xp, tipo='ajuste_admin',
+                    clave_idempotencia=f'test-xp-{idx}', creado_por=self.admin,
+                )
+
+            resumen = obtener_resumen_nivel_usuario(al)
+            self.assertEqual(resumen['xp_total'], xp)
+            self.assertEqual(resumen['codigo'], cod)
+            self.assertEqual(resumen['etiqueta'], etiq)
+            self.assertEqual(resumen['xp_es_negativo'], es_neg)
+            self.assertEqual(resumen['xp_siguiente_nivel'], sig)
+
+            self.autenticar(al)
+            # Evento Padre avanzado NO bloquea inscripción por dificultad (DEC-029)
+            res_ev = self.client.get(f'/api/eventos/{evento.id}/')
+            self.assertTrue(res_ev.data['puede_inscribirse'])
+
+            self.assertEqual(self.client.get(f'/api/actividades/{act_bas.id}/').data['puede_inscribirse'], ok_bas)
+            self.assertEqual(self.client.get(f'/api/actividades/{act_int.id}/').data['puede_inscribirse'], ok_int)
+            self.assertEqual(self.client.get(f'/api/actividades/{act_adv.id}/').data['puede_inscribirse'], ok_adv)
+
+    def test_filtrado_catalogo_por_turno_cursos_exentos_y_bypass_instructor_externo(self):
+        # Fechas futuras en zona America/Cancun: 09:00 AM y 16:00 PM
+        inicio_am = datetime(2027, 1, 15, 9, 0, tzinfo=self.tz_cancun)
+        fin_am = datetime(2027, 1, 15, 11, 0, tzinfo=self.tz_cancun)
+        inicio_pm = datetime(2027, 1, 15, 16, 0, tzinfo=self.tz_cancun)
+        fin_pm = datetime(2027, 1, 15, 18, 0, tzinfo=self.tz_cancun)
+
+        ev_mixto = MacroEvento.objects.create(titulo='Evento Mixto', estado='publicado', creado_por=self.admin)
+        ev_solo_pm = MacroEvento.objects.create(titulo='Evento Solo Tarde', estado='publicado', creado_por=self.admin)
+
+        taller_am = Actividad.objects.create(
+            macro_evento=ev_mixto, titulo='Taller Matutino', tipo='Taller', estado='publicada',
+            dificultad='avanzado', fecha_inicio=inicio_am, fecha_fin=fin_am,
+            instructor=self.inst, instructor_respaldo=self.inst, creado_por=self.admin,
+        )
+        foro_pm = Actividad.objects.create(
+            macro_evento=ev_solo_pm, titulo='Foro Vespertino', tipo='Foro', estado='publicada',
+            dificultad='avanzado', fecha_inicio=inicio_pm, fecha_fin=fin_pm,
+            instructor=self.inst, instructor_respaldo=self.inst, creado_por=self.admin,
+        )
+        curso_async = Actividad.objects.create(
+            macro_evento=ev_mixto, titulo='Curso Asincrono', tipo='Curso', estado='publicada',
+            dificultad='basico', fecha_inicio=inicio_pm,
+            instructor=self.inst, instructor_respaldo=self.inst, creado_por=self.admin,
+        )
+
+        # 1. Alumno AM ve Taller Matutino + Curso Asíncrono (exento de turno), y NO ve Evento Solo Tarde
+        al_am = self.crear_alumno_con_turno('am1', turno='am')
+        self.autenticar(al_am)
+        ids_am = {a['actividad_id'] for a in self.client.get('/api/actividades/').data}
+        self.assertEqual(ids_am, {str(taller_am.id), str(curso_async.id)})
+        evs_am = {e['macro_evento_id'] for e in self.client.get('/api/eventos/').data}
+        self.assertEqual(evs_am, {str(ev_mixto.id)})
+
+        # 2. Alumno PM ve Foro Vespertino + Curso Asíncrono, y ve ambos eventos (ambos tienen >=1 hija visible)
+        al_pm = self.crear_alumno_con_turno('pm1', turno='pm')
+        self.autenticar(al_pm)
+        ids_pm = {a['actividad_id'] for a in self.client.get('/api/actividades/').data}
+        self.assertEqual(ids_pm, {str(foro_pm.id), str(curso_async.id)})
+        evs_pm = {e['macro_evento_id'] for e in self.client.get('/api/eventos/').data}
+        self.assertEqual(evs_pm, {str(ev_mixto.id), str(ev_solo_pm.id)})
+
+        # 3. Alumno Mixto ve todas las actividades
+        al_mix = self.crear_alumno_con_turno('mx1', turno='mixto')
+        self.autenticar(al_mix)
+        ids_mix = {a['actividad_id'] for a in self.client.get('/api/actividades/').data}
+        self.assertEqual(ids_mix, {str(taller_am.id), str(foro_pm.id), str(curso_async.id)})
+
+        # 4. Alumno No definido ve todas con etiquetas de turno y mostrar_banner_turno=True
+        al_nd = self.crear_alumno_con_turno('nd1', turno='no_definido')
+        self.autenticar(al_nd)
+        data_nd = self.client.get('/api/actividades/').data
+        self.assertEqual(len(data_nd), 3)
+        mapa_nd = {a['actividad_id']: a for a in data_nd}
+        self.assertEqual(mapa_nd[str(taller_am.id)]['turno_actividad'], 'am')
+        self.assertEqual(mapa_nd[str(foro_pm.id)]['turno_actividad'], 'pm')
+        self.assertEqual(mapa_nd[str(curso_async.id)]['turno_actividad'], 'todos')
+        self.assertTrue(mapa_nd[str(foro_pm.id)]['mostrar_banner_turno'])
+
+        # 5. Instructor y Externo tienen bypass total de turno y dificultad (pueden inscribirse a avanzado con 0 XP)
+        for usr in (self.profe_user, self.externo_user):
+            self.autenticar(usr)
+            data_usr = self.client.get('/api/actividades/').data
+            self.assertEqual(len(data_usr), 3)
+            mapa_usr = {a['actividad_id']: a for a in data_usr}
+            self.assertTrue(mapa_usr[str(taller_am.id)]['puede_inscribirse'])
+            self.assertTrue(mapa_usr[str(foro_pm.id)]['puede_inscribirse'])
+
