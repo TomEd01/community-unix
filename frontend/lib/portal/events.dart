@@ -132,14 +132,18 @@ class _PortalEventsState extends State<PortalEvents> {
 
   Future<void> _deleteFromList(Map<String, dynamic> event) async {
     if (_loading || event['solo_lectura'] == true) return;
+    final isMacro = event['tipo'] == 'Evento';
+
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Eliminar actividad'),
-        content: Text('¿Eliminar "${event['titulo']}"?'),
+        title: isMacro ? const Text('Cancelar evento') : const Text('Eliminar actividad'),
+        content: isMacro
+            ? const Text('El evento quedará Cancelado y seguirá visible en el historial administrativo.')
+            : Text('¿Eliminar "${event['titulo']}"?'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Eliminar')),
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Volver')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(isMacro ? 'Cancelar evento' : 'Eliminar')),
         ],
       ),
     );
@@ -392,7 +396,7 @@ class _PortalEventsState extends State<PortalEvents> {
                 style: OutlinedButton.styleFrom(foregroundColor: Colors.red,
                   side: const BorderSide(color: Colors.red)),
                 icon: const Icon(Icons.delete_outline),
-                label: const Text('Eliminar'),
+                label: Text(event['tipo'] == 'Evento' ? 'Cancelar evento' : 'Eliminar'),
               ),
           ],
         ),
@@ -514,7 +518,7 @@ class _PortalEventsState extends State<PortalEvents> {
     final filters = [
       'Todos',
       if (widget.adminMode || _events.any((e) => e['estado'] == 'Borrador')) 'Borrador',
-      if (!widget.adminMode || _activeType != 'Evento') 'Reclutando',
+      'Reclutando',
       'Publicado',
       'Finalizado',
       if (_events.any((e) => e['estado'] == 'Cancelado')) 'Cancelado',
@@ -878,13 +882,17 @@ class _EventDetailState extends State<EventDetail> {
     final event = _event!;
     final tipo = _activityLabel(event['tipo']);
 
+    final isMacro = event['tipo'] == 'Evento';
+
     final confirmed = await showDialog<bool>(
       context: context,
 
       builder: (dialogContext) => AlertDialog(
-        title: Text('Eliminar $tipo'),
+        title: isMacro ? const Text('Cancelar evento') : Text('Eliminar $tipo'),
 
-        content: Text(
+        content: isMacro
+            ? const Text('El evento quedará Cancelado y seguirá visible en el historial administrativo.')
+            : Text(
           '¿Seguro que deseas eliminar el $tipo '
           '"${event['titulo']}"? '
           'Esta acción no se puede deshacer.',
@@ -894,7 +902,7 @@ class _EventDetailState extends State<EventDetail> {
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, false),
 
-            child: const Text('Cancelar'),
+            child: const Text('Volver'),
           ),
 
           FilledButton(
@@ -905,7 +913,7 @@ class _EventDetailState extends State<EventDetail> {
 
             onPressed: () => Navigator.pop(dialogContext, true),
 
-            child: const Text('Eliminar'),
+            child: Text(isMacro ? 'Cancelar evento' : 'Eliminar'),
           ),
         ],
       ),
@@ -1089,8 +1097,6 @@ class _EventDetailState extends State<EventDetail> {
 
             if (e['solo_lectura'] == true)
               muted('Actividad en modo consulta histórica.'),
-            if ((isAdmin || e['es_encargado'] == true) && e['pin_asistencia'] != null)
-              Text('PIN de asistencia: ${e['pin_asistencia']}'),
             if (e['es_expositor_aprobado'] == true)
               badge('Expositor aprobado'),
             if (e['cupo_expositores_max'] is num) ...[
@@ -1171,17 +1177,6 @@ class _EventDetailState extends State<EventDetail> {
               runSpacing: 12,
 
               children: [
-                if (e['puede_gestionar_solicitudes'] == true)
-                  OutlinedButton.icon(
-                    onPressed: _busy ? null : () async {
-                      await Navigator.push(context, MaterialPageRoute(
-                        builder: (_) => EventApplications(event: e),
-                      ));
-                      if (mounted) await _load();
-                    },
-                    icon: const Icon(Icons.people_outline),
-                    label: const Text('Revisar solicitudes'),
-                  ),
                 // BOTONES EXCLUSIVOS DEL SUPER ADMIN
 
                 if (isAdmin) ...[
@@ -1214,7 +1209,7 @@ class _EventDetailState extends State<EventDetail> {
                       side: const BorderSide(color: Colors.red)),
                     onPressed: _busy || e['solo_lectura'] == true ? null : _deleteActivity,
                     icon: const Icon(Icons.delete_outline),
-                    label: const Text('Eliminar'),
+                    label: Text(e['tipo'] == 'Evento' ? 'Cancelar evento' : 'Eliminar'),
                   ),
                 ]
                 // BOTONES EXCLUSIVOS DE PARTICIPANTES
@@ -1332,6 +1327,8 @@ class _EventEditorState extends State<EventEditor> {
 
   List<Map<String, dynamic>> _instructors = [];
   List<Map<String, dynamic>> _selected = [];
+  Object? _backupInstructorId;
+  String? _backupInstructorName;
   List<Map<String, dynamic>> _subevents = [];
 
   final _content = <Map<String, dynamic>>[];
@@ -1346,7 +1343,6 @@ class _EventEditorState extends State<EventEditor> {
   String? _error;
 
   bool get _permitePin =>
-      _type == 'Evento' ||
       _type == 'Taller' ||
       _type == 'Exposición';
 
@@ -1424,7 +1420,16 @@ class _EventEditorState extends State<EventEditor> {
       };
     }
 
-    _selected = records(e?['encargados'] ?? []);
+    final responsables = records(e?['encargados']);
+    _selected = [
+      ...responsables.where((r) => r['tipo_responsabilidad'] == 'titular'),
+      ...responsables.where((r) => r['tipo_responsabilidad'] != 'titular'),
+    ];
+    _backupInstructorId = e?['instructor_respaldo_id'];
+    final respaldo = e?['instructor_respaldo'];
+    if (respaldo is Map) {
+      _backupInstructorName = respaldo['nombre_completo']?.toString();
+    }
 
     _content.addAll(
       records(e?['contenido_bloques'] ?? []),
@@ -1908,13 +1913,17 @@ class _EventEditorState extends State<EventEditor> {
   Future<void> _confirmDelete() async {
     if (_saving || widget.event == null) return;
 
+    final isMacro = widget.event?['tipo'] == 'Evento';
+
     final confirmed = await showDialog<bool>(
       context: context,
 
       builder: (dialogContext) => AlertDialog(
-        title: Text('Eliminar $_typeLabel'),
+        title: isMacro ? const Text('Cancelar evento') : Text('Eliminar $_typeLabel'),
 
-        content: Text(
+        content: isMacro
+            ? const Text('El evento quedará Cancelado y seguirá visible en el historial administrativo.')
+            : Text(
           '¿Seguro que deseas eliminar el $_typeLabel '
           '"${_title.text.trim()}"? '
           'Esta acción no se puede deshacer.',
@@ -1924,7 +1933,7 @@ class _EventEditorState extends State<EventEditor> {
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, false),
 
-            child: const Text('Cancelar'),
+            child: const Text('Volver'),
           ),
 
           FilledButton(
@@ -1935,7 +1944,7 @@ class _EventEditorState extends State<EventEditor> {
 
             onPressed: () => Navigator.pop(dialogContext, true),
 
-            child: const Text('Eliminar'),
+            child: Text(isMacro ? 'Cancelar evento' : 'Eliminar'),
           ),
         ],
       ),
@@ -1966,6 +1975,46 @@ class _EventEditorState extends State<EventEditor> {
 
   // GUARDAR ACTIVIDAD
 
+  Future<bool?> _confirmEventClosure(EventClosureConfirmation error) {
+    return showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Finalizar evento'),
+        content: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('Al finalizar el evento se cerrarán actividades hijas.'),
+              for (final activity in error.activities)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    '${activity['titulo'] ?? 'Actividad'} — '
+                    '${switch (activity['accion_al_confirmar']) {
+                      'cancelado' => 'Se cancelará',
+                      'finalizado' => 'Se finalizará',
+                      _ => 'Se cerrará',
+                    }}',
+                  ),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Volver'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Confirmar cierre'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _save() async {
     if (_saving || (widget.event?['id'] != null && (widget.event?['solo_lectura'] == true || ['Finalizado', 'Cancelado'].contains(widget.event?['estado']))) || !_key.currentState!.validate()) {
       return;
@@ -1977,10 +2026,22 @@ class _EventEditorState extends State<EventEditor> {
       notice(context, 'Selecciona una fecha inicial y una fecha final igual o posterior.');
       return;
     }
+    final isMacroEvent = _type == 'Evento';
+    final titular = _selected.firstOrNull;
+    final titularInstructorId = titular?['instructor_id'];
+    final backupId = _backupInstructorId ?? titularInstructorId;
+    if (!isMacroEvent && titular == null) {
+      notice(context, 'Selecciona un responsable titular.');
+      return;
+    }
+    if (!isMacroEvent && backupId == null) {
+      notice(context, 'Selecciona un instructor de respaldo.');
+      return;
+    }
     setState(() => _saving = true);
 
     try {
-      final capacity = _unlimited
+      final capacity = isMacroEvent || _unlimited
           ? 30
           : int.parse(_capacity.text.trim());
 
@@ -1993,9 +2054,6 @@ class _EventEditorState extends State<EventEditor> {
             ? _online
             : _normalizePlace(_place.text),
 
-        'cupo': capacity,
-
-        'cupo_ilimitado': _unlimited,
 
         'fecha': _hasStartDate ? _date.toUtc().toIso8601String() : null,
         'fecha_fin': _type == 'Curso' ? null : _endDate?.toUtc().toIso8601String(),
@@ -2008,12 +2066,20 @@ class _EventEditorState extends State<EventEditor> {
         if (_permitePin && _pin.text.trim().isNotEmpty)
           'pin_asistencia': _pin.text.trim(),
 
-        'encargados_ids': _selected
-            .map((i) => i['id'])
-            .toList(),
-
-        if (_type != 'Evento')
+        if (!isMacroEvent) ...{
+          'cupo': capacity,
+          'cupo_ilimitado': _unlimited,
+          'instructor_id': titularInstructorId,
+          'instructor_respaldo_id': backupId,
+          'responsables': [
+            for (final (index, persona) in _selected.indexed)
+              {
+                'usuario_id': persona['usuario_id'],
+                'tipo_responsabilidad': index == 0 ? 'titular' : 'colaborador',
+              },
+          ],
           'puntos_xp': int.parse(_xp.text.trim()),
+        },
 
         if (!widget.isSubevent && _type == 'Evento')
           'subeventos': _subevents,
@@ -2029,9 +2095,19 @@ class _EventEditorState extends State<EventEditor> {
           ...?widget.event,
           ...data,
 
-          'encargados': _selected
-              .map((i) => Map<String, dynamic>.from(i))
-              .toList(),
+          'encargados': [
+            for (final (index, persona) in _selected.indexed)
+              {
+                ...persona,
+                'tipo_responsabilidad': index == 0 ? 'titular' : 'colaborador',
+              },
+          ],
+          'instructor_respaldo': {
+            'instructor_id': backupId,
+            'nombre_completo': _backupInstructorId == null
+              ? (titular?['nombre'])
+              : _backupInstructorName,
+          },
 
           'inscritos': widget.event?['inscritos'] ?? 0,
 
@@ -2052,7 +2128,21 @@ class _EventEditorState extends State<EventEditor> {
 
       final event = widget.event;
 
-      await PortalApi.saveAdmin(data, id: event?['id']);
+      final id = event?['id'];
+      try {
+        await PortalApi.saveAdmin(data, id: id);
+      } on EventClosureConfirmation catch (error) {
+        if (!isMacroEvent || id == null || state != 'Finalizado') rethrow;
+        if (!mounted) return;
+
+        final confirmed = await _confirmEventClosure(error);
+        if (!mounted || confirmed != true) return;
+
+        await PortalApi.saveAdmin(
+          {...data, 'confirmar_cierre_activas': true},
+          id: id,
+        );
+      }
 
       if (mounted) {
         Navigator.pop(context, _type);
@@ -2079,7 +2169,7 @@ class _EventEditorState extends State<EventEditor> {
     final matches = _instructors
         .where(
           (i) =>
-              !_selected.any((s) => s['id'] == i['id']) &&
+              i['usuario_id'] != null &&
               '${i['nombre']} ${i['numero_control']} ${i['email']}'.toLowerCase().contains(q),
         )
         .toList();
@@ -2225,7 +2315,7 @@ class _EventEditorState extends State<EventEditor> {
                       _place.clear();
                     }
                     _type = value;
-                    if ((_type == 'Evento' || _type == 'Curso') && _state == 'Reclutando') {
+                    if (_type == 'Curso' && _state == 'Reclutando') {
                       _state = 'Borrador';
                     }
                   });
@@ -2278,7 +2368,7 @@ class _EventEditorState extends State<EventEditor> {
 
           decoration: const InputDecoration(labelText: 'Estado'),
 
-          items: ['Borrador', if (_type != 'Evento' && _type != 'Curso') 'Reclutando', 'Publicado', 'Finalizado'].map((s) {
+          items: ['Borrador', if (_type != 'Curso' || _state == 'Reclutando') 'Reclutando', 'Publicado', 'Finalizado', if (_state == 'Cancelado') 'Cancelado'].map((s) {
             return DropdownMenuItem<String>(value: s, child: Text(s));
           }).toList(),
 
@@ -2323,20 +2413,30 @@ class _EventEditorState extends State<EventEditor> {
           runSpacing: 6,
 
           children: [
-            for (final i in _selected)
+            for (final (index, i) in _selected.indexed)
               InputChip(
-                label: Text('${i['nombre']}'),
+                label: Text('${index == 0 ? 'Titular' : 'Colaborador'}: ${i['nombre']}'),
 
                 onDeleted: () {
                   setState(() {
-                    _selected.removeWhere((s) => s['id'] == i['id']);
+                    _selected.removeAt(index);
                   });
                 },
               ),
           ],
         ),
 
-        muted('${_selected.length} encargado seleccionado'),
+        muted(
+          'Instructor de respaldo: ${_backupInstructorName ?? (_selected.firstOrNull?['instructor_id'] != null ? _selected.first['nombre'] : 'Selecciona un instructor')}',
+        ),
+        if (_backupInstructorId != null)
+          TextButton(
+            onPressed: () => setState(() {
+              _backupInstructorId = null;
+              _backupInstructorName = null;
+            }),
+            child: const Text('Usar el titular como respaldo'),
+          ),
 
         const SizedBox(height: 8),
 
@@ -2367,17 +2467,40 @@ class _EventEditorState extends State<EventEditor> {
 
                         subtitle: Text('ID: ${i['numero_control']}'),
 
-                        trailing: const Icon(Icons.add),
-
-                        onTap: () {
-                          setState(() {
-                            _selected
-                              ..clear()
-                              ..add(i);
-                            _search.clear();
-                          });
-                          _load();
-                        },
+                        trailing: PopupMenuButton<String>(
+                          tooltip: 'Asignar función',
+                          onSelected: (role) {
+                            setState(() {
+                              if (role == 'respaldo') {
+                                _backupInstructorId = i['instructor_id'];
+                                _backupInstructorName = i['nombre']?.toString();
+                              } else if (role == 'titular') {
+                                _selected.removeWhere(
+                                  (r) => r['usuario_id'] == i['usuario_id'],
+                                );
+                                _selected.insert(0, i);
+                              } else {
+                                _selected.add(i);
+                              }
+                            });
+                          },
+                          itemBuilder: (_) => [
+                            const PopupMenuItem(
+                              value: 'titular',
+                              child: Text('Asignar como titular'),
+                            ),
+                            if (_selected.isNotEmpty &&
+                                !_selected.any((r) => r['usuario_id'] == i['usuario_id']))
+                              const PopupMenuItem(
+                                value: 'colaborador',
+                                child: Text('Agregar como colaborador'),
+                              ),
+                            const PopupMenuItem(
+                              value: 'respaldo',
+                              child: Text('Asignar como respaldo'),
+                            ),
+                          ],
+                        ),
                       );
                     },
                   ),
@@ -2643,13 +2766,15 @@ class _EventEditorState extends State<EventEditor> {
               panel(
                 child: LayoutBuilder(
                   builder: (ctx, c) {
+                    if (_type == 'Evento') return info;
+
                     if (c.maxWidth < 750) {
                       return Column(
                         children: [
-      info,
-      const SizedBox(height: 28),
-      people,
-    ],
+                          info,
+                          const SizedBox(height: 28),
+                          people,
+                        ],
                       );
                     }
 
@@ -2660,7 +2785,7 @@ class _EventEditorState extends State<EventEditor> {
                         Expanded(child: info),
 
                         const SizedBox(width: 28),
-    Expanded(child: people),
+                        Expanded(child: people),
                       ],
                     );
                   },
@@ -2688,9 +2813,8 @@ class _EventEditorState extends State<EventEditor> {
                       const SizedBox(height: 8),
 
                       muted(
-                        'Añade y administra los talleres, '
-                        'cursos y foros del evento principal.' +
-                        (widget.event == null ? '' : ' Los cambios de los subeventos se guardan inmediatamente.'),
+                        'Añade y administra los talleres, cursos y foros del evento principal.'
+                        '${widget.event == null ? '' : ' Los cambios de los subeventos se guardan inmediatamente.'}',
                       ),
 
                       const SizedBox(height: 16),
@@ -2845,7 +2969,7 @@ class _EventEditorState extends State<EventEditor> {
 
                     icon: const Icon(Icons.delete_outline),
 
-                    label: const Text('Eliminar'),
+                    label: Text(widget.event?['tipo'] == 'Evento' ? 'Cancelar evento' : 'Eliminar'),
                   ),
 
                 FilledButton(

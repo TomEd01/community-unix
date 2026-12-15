@@ -9,6 +9,15 @@ import '../backend_config.dart';
 
 /// Conecta el catálogo de eventos con Django y conserva las rutas de ejemplo.
 /// Login, perfiles, usuarios y vínculo con profesor conservan sus servicios originales.
+class EventClosureConfirmation implements Exception {
+  const EventClosureConfirmation(this.activities);
+
+  final List<Map<String, dynamic>> activities;
+
+  @override
+  String toString() => 'Django requiere confirmar el cierre de las actividades.';
+}
+
 class PortalApi {
   static const useExamples = bool.fromEnvironment(
     'PORTAL_EJEMPLOS',
@@ -80,6 +89,11 @@ class PortalApi {
         );
       }
     }
+    if (response.statusCode == 409 &&
+        decoded is Map &&
+        decoded['codigo'] == 'confirmacion_cierre_requerida') {
+      throw EventClosureConfirmation(records(decoded['actividades_afectadas']));
+    }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw Exception(
         'HTTP ${response.statusCode}: ${decoded ?? 'Error de conexión'}',
@@ -110,6 +124,8 @@ class PortalApi {
       final value => value,
     };
     final instructor = raw['instructor'];
+    final responsables = records(raw['responsables']);
+    final respaldo = raw['instructor_respaldo'];
     return {
       ...raw,
       'id': macro ? raw['macro_evento_id'] : raw['actividad_id'],
@@ -125,13 +141,24 @@ class PortalApi {
       'publicado': state == 'publicado',
       'solo_lectura': raw['solo_lectura'] == true || ['finalizado', 'cancelado'].contains(state),
       'encargados': [
-        if (instructor is Map)
+        for (final responsable in responsables)
+          {
+            ...responsable,
+            'nombre': responsable['nombre_completo'],
+            if (instructor is Map &&
+                instructor['usuario_id'] == responsable['usuario_id'])
+              'instructor_id': instructor['instructor_id'],
+          },
+        if (responsables.isEmpty && instructor is Map)
           {
             ...instructor,
             'id': instructor['instructor_id'],
+            'tipo_responsabilidad': 'titular',
             'nombre': instructor['nombre_completo'],
           },
       ],
+      if (respaldo is Map)
+        'instructor_respaldo_id': respaldo['instructor_id'],
       if (macro)
         'subeventos': records(
           raw['subeventos'] ?? [],
@@ -239,7 +266,13 @@ class PortalApi {
       'lugar': type == 'curso' ? 'En línea' : data['lugar'],
       'cupo_ilimitado': unlimited,
       'cupo_maximo': unlimited ? null : data['cupo'],
-      'instructor_id': instructor,
+      'instructor_id': data.containsKey('instructor_id')
+          ? data['instructor_id']
+          : instructor,
+      if (data.containsKey('responsables'))
+        'responsables': data['responsables'],
+      if (data['instructor_respaldo_id'] != null)
+        'instructor_respaldo_id': data['instructor_respaldo_id'],
       if (data['puntos_xp'] != null)
         'puntos_xp': data['puntos_xp'],
       if (data.containsKey('contenido_bloques'))
@@ -254,8 +287,6 @@ class PortalApi {
     Object? id,
   }) async {
     final macro = apiType(data['tipo']) == 'evento';
-    final ids = data['encargados_ids'] as List? ?? [];
-    final unlimited = data['cupo_ilimitado'] == true;
 
     final payload = macro
         ? <String, dynamic>{
@@ -267,11 +298,8 @@ class PortalApi {
             'fecha_inicio': data['fecha'],
             'fecha_fin': data['fecha_fin'],
             'lugar': data['lugar'],
-            'cupo_ilimitado': unlimited,
-            'cupo_maximo': unlimited ? null : data['cupo'],
-            'instructor_id': ids.isEmpty ? null : ids.first,
-            if (data.containsKey('pin_asistencia'))
-              'pin_asistencia': data['pin_asistencia'],
+            if (id != null && data['confirmar_cierre_activas'] == true)
+              'confirmar_cierre_activas': true,
             if (id == null)
               'subeventos': records(data['subeventos'] ?? [])
                   .map((sub) => activityPayload({
