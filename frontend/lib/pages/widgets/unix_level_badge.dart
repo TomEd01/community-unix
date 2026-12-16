@@ -15,6 +15,7 @@ class UnixLevelBadge extends StatelessWidget {
     final showXp = level['mostrar_barra_xp'] == true;
     final xp = level['xp_total'];
     final next = level['xp_siguiente_nivel'];
+    final negative = level['xp_es_negativo'] == true || (xp is num && xp < 0);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -27,7 +28,16 @@ class UnixLevelBadge extends StatelessWidget {
         ),
         if (showXp && xp is num) ...[
           const SizedBox(height: 10),
-          Text('$xp XP', textAlign: TextAlign.center),
+          Text(
+            '$xp XP',
+            textAlign: TextAlign.center,
+            style: negative ? TextStyle(color: Theme.of(context).colorScheme.error) : null,
+          ),
+          if (negative)
+            const Text(
+              'Participa en actividades de nivel Básico para regularizar tu saldo a 0 XP o más.',
+              textAlign: TextAlign.center,
+            ),
           if (next is num && next > 0) ...[
             const SizedBox(height: 8),
             LinearProgressIndicator(
