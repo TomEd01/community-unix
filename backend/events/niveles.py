@@ -168,27 +168,31 @@ def actividad_es_visible_para_turno(actividad, usuario, turno_usuario=None):
     return True
 
 
-def evaluar_elegibilidad_actividad(actividad, usuario, inscritos_actuales, resumen_nivel=None, ya_inscrito=False):
-    """Devuelve (puede_inscribirse, motivo_bloqueo) para asistir a una actividad."""
+def evaluar_elegibilidad_actividad_detallada(actividad, usuario, inscritos_actuales, resumen_nivel=None, ya_inscrito=False):
+    """
+    Devuelve (puede_inscribirse, motivo_bloqueo, bloqueado_por_dificultad).
+    `bloqueado_por_dificultad` solo es True cuando la actividad admite inscripción
+    pero el nivel/XP del Alumno es inferior a la dificultad requerida.
+    """
     if ya_inscrito:
-        return False, "Ya estás inscrito en esta actividad."
+        return False, "Ya estás inscrito en esta actividad.", False
 
     if actividad.estado == 'borrador':
-        return False, "Esta actividad aún está en borrador y no admite inscripciones."
+        return False, "Esta actividad aún está en borrador y no admite inscripciones.", False
     if actividad.estado == 'reclutando':
-        return False, "Esta actividad está en reclutamiento de expositores; las inscripciones abrirán al publicarse."
+        return False, "Esta actividad está en reclutamiento de expositores; las inscripciones abrirán al publicarse.", False
     if actividad.estado == 'finalizada':
-        return False, "Esta actividad ya finalizó."
+        return False, "Esta actividad ya finalizó.", False
     if actividad.estado == 'cancelada':
-        return False, "Esta actividad fue cancelada."
+        return False, "Esta actividad fue cancelada.", False
     if actividad.estado not in ('publicada', 'en_curso'):
-        return False, "Esta actividad no admite inscripciones en este momento."
+        return False, "Esta actividad no admite inscripciones en este momento.", False
 
     if actividad.fecha_fin and timezone.now() > actividad.fecha_fin:
-        return False, "La fecha límite de esta actividad ya venció."
+        return False, "La fecha límite de esta actividad ya venció.", False
 
     if actividad.cupo_maximo is not None and inscritos_actuales >= actividad.cupo_maximo:
-        return False, "Esta actividad alcanzó su cupo máximo."
+        return False, "Esta actividad alcanzó su cupo máximo.", False
 
     nivel = resumen_nivel or obtener_resumen_nivel_usuario(usuario)
     info_dif = obtener_info_dificultad(getattr(actividad, 'dificultad', 'basico'))
@@ -200,10 +204,23 @@ def evaluar_elegibilidad_actividad(actividad, usuario, inscritos_actuales, resum
         return (
             False,
             f"Necesitas al menos {info_dif['xp_minimo_requerido']} XP "
-            f"(nivel {info_dif['dificultad_etiqueta']}) para inscribirte a esta actividad."
+            f"(nivel {info_dif['dificultad_etiqueta']}) para inscribirte a esta actividad.",
+            True,
         )
 
-    return True, None
+    return True, None, False
+
+
+def evaluar_elegibilidad_actividad(actividad, usuario, inscritos_actuales, resumen_nivel=None, ya_inscrito=False):
+    """Wrapper compatible hacia atrás que devuelve (puede_inscribirse, motivo_bloqueo)."""
+    puede, motivo, _ = evaluar_elegibilidad_actividad_detallada(
+        actividad,
+        usuario,
+        inscritos_actuales,
+        resumen_nivel=resumen_nivel,
+        ya_inscrito=ya_inscrito,
+    )
+    return puede, motivo
 
 
 def evaluar_elegibilidad_macro_evento(evento, usuario, resumen_nivel=None, ya_inscrito=False):
