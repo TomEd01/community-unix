@@ -3,6 +3,7 @@ import '../../theme/unix_theme.dart';
 import 'dart:async';
 import 'dart:convert';
 import '../widgets/unix_level_badge.dart';
+import '../widgets/alumno_turno.dart';
 
 import 'package:flutter/material.dart';
 import 'package:blobatar/flutter.dart';
@@ -43,6 +44,7 @@ class _AlumnoPerfilPageState extends State<AlumnoPerfilPage> {
   bool _loaded = false;
   String? _error;
   bool _deletionBlockedByXp = false;
+  String _turno = 'no_definido';
 
   static const _negativeXpMessage =
       'Regulariza tu saldo a 0 XP o más para eliminar tu cuenta.';
@@ -197,6 +199,7 @@ class _AlumnoPerfilPageState extends State<AlumnoPerfilPage> {
 
       setState(() {
         _perfil = data;
+        _turno = data['turno']?.toString() ?? 'no_definido';
         final nivel = data['nivel'];
         final saldo = nivel is Map ? nivel['xp_total'] : data['xp_total'];
         final xp = num.tryParse(saldo?.toString() ?? '');
@@ -230,6 +233,7 @@ class _AlumnoPerfilPageState extends State<AlumnoPerfilPage> {
         data: {
           'nombre_completo': _nameController.text.trim(),
           'procedencia': procedencia,
+          'turno': _turno,
           if (procedencia == 'Otra institución')
             'nombre_institucion': procedencia,
         },
@@ -649,6 +653,16 @@ class _AlumnoPerfilPageState extends State<AlumnoPerfilPage> {
               maxLength: 100,
             ),
             SizedBox(height: 18),
+            AlumnoTurnoField(
+              turno: _turno,
+              onChanged: _canEdit ? (value) => setState(() => _turno = value) : null,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Cambiar tu turno actualizará el catálogo presencial. Tus inscripciones y asistencias previas se conservarán.',
+              style: TextStyle(color: _muted),
+            ),
+            const SizedBox(height: 18),
             _buildGoogleAccount(),
             SizedBox(height: 20),
             FilledButton.icon(

@@ -17,6 +17,7 @@ import 'alumno/alumno_perfil_page.dart';
 import 'alumno/alumno_vinculo_profesor.dart';
 import '../main.dart';
 import 'widgets/unix_notifications.dart';
+import 'widgets/unix_role_selector.dart';
 
 class AlumnoPage extends StatefulWidget {
   const AlumnoPage({super.key});
@@ -472,6 +473,32 @@ class _AlumnoPageState extends State<AlumnoPage> {
     );
   }
 
+  Future<void> _cambiarRol() async {
+    if (!_esSuperAdmin || _loadingProfile || _loggingOut) return;
+
+    final destino = await showUnixRoleSelector(
+      context,
+      currentRole: 'alumno',
+      originalRole: 'alumno',
+    );
+
+    if (!mounted || destino != 'superadmin' || _loggingOut) return;
+
+    await _loadProfile();
+
+    if (!mounted || !_esSuperAdmin || _loadingProfile || _loggingOut) return;
+
+    final pantalla = pantallaParaRol('superadmin');
+    if (pantalla == null) return;
+
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        settings: const RouteSettings(name: 'vista_superadmin_desde_rol'),
+        builder: (_) => pantalla,
+      ),
+    );
+  }
+
   Widget _buildAccountMenu() {
     return PopupMenuButton<String>(
       enabled: !_loggingOut,
@@ -489,20 +516,7 @@ class _AlumnoPageState extends State<AlumnoPage> {
             break;
 
           case 'cambiar_rol':
-            await _loadProfile();
-
-            if (!mounted || !_esSuperAdmin || _loadingProfile) {
-              break;
-            }
-
-            final pantalla = pantallaParaRol('superadmin');
-
-            if (pantalla != null) {
-              Navigator.of(
-                context,
-              ).push(MaterialPageRoute(builder: (_) => pantalla));
-            }
-
+            await _cambiarRol();
             break;
 
           case 'logout':
@@ -514,35 +528,18 @@ class _AlumnoPageState extends State<AlumnoPage> {
         if (_esSuperAdmin && !_loadingProfile)
           PopupMenuItem<String>(
             value: 'cambiar_rol',
-            child: Row(
-              children: [
-                const Icon(
-                  Icons.admin_panel_settings_outlined,
-                  color: Colors.orange,
-                  size: 22,
-                ),
-                const SizedBox(width: 10),
-                const Expanded(child: Text('Super Admin')),
-                IgnorePointer(
-                  child: Switch(
-                    value: false,
-                    activeColor: Colors.orange,
-                    onChanged: (_) {},
-                  ),
-                ),
-              ],
-            ),
+            child: unixRoleMenuLabel(),
           ),
-        PopupMenuItem<String>(
-          value: 'profile',
-          child: Text('Mi perfil', style: TextStyle(color: UnixColors.text)),
-        ),
         PopupMenuItem<String>(
           value: 'refresh',
           child: Text(
             'Actualizar datos',
             style: TextStyle(color: UnixColors.text),
           ),
+        ),
+        PopupMenuItem<String>(
+          value: 'profile',
+          child: Text('Mi perfil', style: TextStyle(color: UnixColors.text)),
         ),
         PopupMenuItem<String>(
           value: 'logout',
@@ -653,9 +650,12 @@ class _AlumnoPageState extends State<AlumnoPage> {
         return const AlumnoCursosPage();
 
       case 2:
-        return const SingleChildScrollView(
-          padding: EdgeInsets.all(24),
-          child: PortalEvents(adminMode: false, type: 'Evento'),
+        return SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: PortalEvents(
+            type: 'Evento',
+            onConfigureShift: () => _selectPage(4),
+          ),
         );
 
       case 3:
@@ -665,9 +665,12 @@ class _AlumnoPageState extends State<AlumnoPage> {
         return AlumnoPerfilPage();
 
       case 5:
-        return const SingleChildScrollView(
-          padding: EdgeInsets.all(24),
-          child: PortalEvents(adminMode: false, type: 'Exposición'),
+        return SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: PortalEvents(
+            type: 'Exposición',
+            onConfigureShift: () => _selectPage(4),
+          ),
         );
 
       case 6:
@@ -677,9 +680,12 @@ class _AlumnoPageState extends State<AlumnoPage> {
         );
 
       case 7:
-        return const SingleChildScrollView(
-          padding: EdgeInsets.all(24),
-          child: PortalEvents(adminMode: false, type: 'Taller'),
+        return SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: PortalEvents(
+            type: 'Taller',
+            onConfigureShift: () => _selectPage(4),
+          ),
         );
 
       default:

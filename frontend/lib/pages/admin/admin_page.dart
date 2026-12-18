@@ -4,13 +4,14 @@ import '../../theme/unix_theme.dart';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../widgets/unix_account_bar.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show SystemNavigator;
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../widgets/unix_role_selector.dart';
 import '../../main.dart' show AccessScreen, pantallaParaRol;
 
-import '../../main.dart' show AccessScreen;
 import 'admin_store.dart';
 import 'admin_style.dart';
 import '../../portal/events.dart';
@@ -27,8 +28,34 @@ class AdminPage extends StatelessWidget {
     this.correo = '',
     this.id = 'ADMIN-DEMO',
     this.onLogout,
+    this.seccionInicial = 0,
   });
 
+  static const _secciones = [
+    'inicio',
+    'eventos',
+    'usuarios',
+    'verificar-folios',
+    'mi-perfil',
+    'cursos',
+    'talleres',
+    'foros',
+  ];
+
+  static String rutaParaSeccion(int index) => '/superadmin/${_secciones[index]}';
+
+  static int? seccionParaRuta(String ruta) {
+    final segments = Uri.tryParse(ruta)?.pathSegments;
+    if (segments == null || segments.isEmpty || segments.first != 'superadmin') {
+      return null;
+    }
+    if (segments.length == 1) return 0;
+    if (segments.length != 2) return null;
+    final index = _secciones.indexOf(segments[1]);
+    return index < 0 ? null : index;
+  }
+
+  final int seccionInicial;
   final String nombre;
   final String correo;
   final String id;
@@ -44,6 +71,7 @@ class AdminPage extends StatelessWidget {
         correo: correo,
         id: id,
         onLogout: onLogout,
+        seccionInicial: seccionInicial,
       ),
     );
   }
@@ -55,8 +83,10 @@ class _AdminShell extends StatefulWidget {
     required this.correo,
     required this.id,
     this.onLogout,
+    required this.seccionInicial,
   });
 
+  final int seccionInicial;
   final String nombre;
   final String correo;
   final String id;
@@ -69,7 +99,7 @@ class _AdminShell extends StatefulWidget {
 class _AdminPageState extends State<_AdminShell> {
   late final AdminStore store;
 
-  int selected = 0;
+  late int selected;
   int _creationRevision = 0;
   bool loggingOut = false;
   bool _loadingProfile = false;
@@ -110,8 +140,14 @@ class _AdminPageState extends State<_AdminShell> {
       adminEmail: widget.correo,
       adminId: widget.id,
     );
+    selected = widget.seccionInicial;
     _nombreReal = widget.nombre;
     _loadHeaderProfile();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && ModalRoute.isCurrentOf(context) == true) {
+        _actualizarRuta(AdminPage.rutaParaSeccion(selected));
+      }
+    });
   }
 
   @override
@@ -135,6 +171,7 @@ class _AdminPageState extends State<_AdminShell> {
       selected = destination;
       _creationRevision++;
     });
+    _actualizarRuta(AdminPage.rutaParaSeccion(selected));
   }
 
   void navigate(int index) {
@@ -147,7 +184,17 @@ class _AdminPageState extends State<_AdminShell> {
 
     final previous = selected;
     setState(() => selected = destination);
+    _actualizarRuta(AdminPage.rutaParaSeccion(selected));
     if (previous == 4 || destination == 4) _loadHeaderProfile();
+  }
+
+  void _actualizarRuta(String ruta) {
+    if (kIsWeb) {
+      SystemNavigator.routeInformationUpdated(
+        uri: Uri.parse(ruta),
+        replace: true,
+      );
+    }
   }
 
   Future<void> logout() async {
@@ -184,6 +231,7 @@ class _AdminPageState extends State<_AdminShell> {
 
       if (!mounted) return;
 
+      _actualizarRuta('/');
       Navigator.of(context, rootNavigator: true).pushAndRemoveUntil(
         MaterialPageRoute(builder: (_) => AccessScreen()),
         (route) => false,
@@ -557,6 +605,7 @@ class _AdminPageState extends State<_AdminShell> {
 
     if (pantalla == null) return;
 
+    _actualizarRuta('/');
     final navigator = Navigator.of(context);
 
     if (ModalRoute.of(context)?.settings.name ==

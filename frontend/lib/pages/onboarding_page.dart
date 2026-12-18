@@ -1,3 +1,4 @@
+import 'widgets/alumno_turno.dart';
 import '../theme/unix_registration_layout.dart';
 import '../backend_config.dart';
 import '../theme/unix_registration_intro.dart';
@@ -52,6 +53,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
   final _formKey = GlobalKey<FormState>();
 
   UserRole role = UserRole.alumno;
+  String _turno = 'no_definido';
   ExternalExperience? externalExperience;
 
   String? institution = 'itc';
@@ -181,6 +183,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
         // Para el alumno envío su número de control y normalizo la procedencia;
         // solo solicito el nombre cuando eligió una institución distinta.
         body.addAll({
+          'turno': _turno,
           'numero_control': controlNumberController.text.trim(),
           'procedencia': institution == 'otra'
               ? 'Otra institución'
@@ -666,6 +669,11 @@ class _OnboardingPageState extends State<OnboardingPage> {
           label: 'ID / Número de control',
           hint: 'Ej. 21040123',
           controller: controlNumberController,
+        ),
+        const SizedBox(height: 24),
+        AlumnoTurnoField(
+          turno: _turno,
+          onChanged: submitting ? null : (value) => setState(() => _turno = value),
         ),
         SizedBox(height: 24),
         institutionField(),

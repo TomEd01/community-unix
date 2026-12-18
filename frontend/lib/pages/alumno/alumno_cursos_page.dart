@@ -596,6 +596,7 @@ class _CourseData {
   });
 }
 
+// ignore: unused_element
 class _CourseCard extends StatelessWidget {
   final _CourseData data;
 

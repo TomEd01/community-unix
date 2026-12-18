@@ -1,4 +1,7 @@
 import 'dart:math';
+import 'dart:typed_data' show Uint8List;
+
+import 'package:file_selector/file_selector.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -15,14 +18,62 @@ String eventDate(dynamic value) {
       : '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year} · ${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
 }
 
+bool _usesActivityCards(Object? type) {
+  return const {'evento', 'taller', 'exposición', 'exposicion', 'foro'}
+      .contains(type?.toString().trim().toLowerCase());
+}
+
+Uri? _coverUri(Object? value) {
+  final uri = Uri.tryParse((value?.toString() ?? '').trim());
+  return uri != null && uri.scheme == 'https' && uri.hasAuthority &&
+          uri.host.isNotEmpty && uri.userInfo.isEmpty
+      ? uri
+      : null;
+}
+
+class _EventCover extends StatelessWidget {
+  const _EventCover({this.url, this.bytes, this.ratio = 16 / 9});
+
+  final Object? url;
+  final Uint8List? bytes;
+  final double ratio;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final uri = _coverUri(url);
+    final imageBytes = bytes;
+    final placeholder = ColoredBox(
+      color: theme.colorScheme.surfaceContainerHighest,
+      child: Center(
+        child: Icon(Icons.image_outlined, size: 38,
+            color: theme.colorScheme.onSurfaceVariant),
+      ),
+    );
+
+    return AspectRatio(
+      aspectRatio: ratio,
+      child: imageBytes != null
+          ? Image.memory(imageBytes, fit: BoxFit.cover,
+              errorBuilder: (_, error, stackTrace) => placeholder)
+          : uri == null
+              ? placeholder
+              : Image.network(uri.toString(), fit: BoxFit.cover,
+                  errorBuilder: (_, error, stackTrace) => placeholder),
+    );
+  }
+}
+
 class PortalEvents extends StatefulWidget {
   final bool adminMode;
   final VoidCallback? onCreate;
+  final VoidCallback? onConfigureShift;
   final String? type;
 
   const PortalEvents({
     super.key,
     this.onCreate,
+    this.onConfigureShift,
     this.adminMode = false,
     this.type,
   });
@@ -35,6 +86,7 @@ class _PortalEventsState extends State<PortalEvents> {
   List<Map<String, dynamic>> _events = [];
   String _query = '';
   String _originalRole = '';
+  bool _showShiftBanner = false;
   bool _assignedOnly = false;
   String _catalogType = 'Evento';
   String get _activeType => widget.type ?? _catalogType;
@@ -100,8 +152,21 @@ class _PortalEventsState extends State<PortalEvents> {
           // El catálogo sigue disponible si no carga el perfil.
         }
       }
+      var showShiftBanner = data.any((item) => item['mostrar_banner_turno'] == true);
+      if (widget.onConfigureShift != null && !showShiftBanner) {
+        try {
+          final profile = await PortalApi.adminRequest('/api/auth/perfil/me/');
+          showShiftBanner = profile is Map && profile['mostrar_banner_turno'] == true;
+        } catch (_) {
+          // El catálogo puede mostrarse aunque la consulta de perfil falle.
+        }
+      }
       if (mounted) {
-        setState(() { _events = data; _originalRole = role; });
+        setState(() {
+          _events = data;
+          _originalRole = role;
+          _showShiftBanner = showShiftBanner;
+        });
       }
     } catch (e) {
       if (mounted) {
@@ -248,13 +313,16 @@ class _PortalEventsState extends State<PortalEvents> {
       children: [
         Icon(icon, color: _muted, size: 17),
         const SizedBox(width: 6),
-        Text(text, style: TextStyle(color: _textColor, fontSize: 13)),
+        Flexible(
+          child: Text(text, style: TextStyle(color: _textColor, fontSize: 13)),
+        ),
       ],
     );
   }
 
   Widget _eventCard(Map<String, dynamic> event) {
-    final title = '${event['titulo'] ?? 'Taller'}';
+    final title = '${event['titulo'] ?? 'Actividad'}';
+    final withCover = !widget.adminMode && _usesActivityCards(event['tipo']);
     final status = '${event['estado'] ?? 'Sin estado'}';
     final description = '${event['descripcion'] ?? ''}';
     final enrolled = _number(event['inscritos']);
@@ -262,6 +330,11 @@ class _PortalEventsState extends State<PortalEvents> {
     final available = _number(event['disponibles']);
     final unlimited = event['cupo_ilimitado'] == true;
     final date = _date(event['fecha']);
+    final reason = event['motivo_bloqueo']?.toString() ?? '';
+    final blockedByDifficulty = _originalRole == 'alumno' &&
+        event['puede_inscribirse'] == false &&
+        reason.startsWith('Necesitas al menos ');
+
 
     final progress = unlimited || capacity <= 0
         ? 0.0
@@ -271,6 +344,7 @@ class _PortalEventsState extends State<PortalEvents> {
       'Publicado' => const Color(0xFF28B77A),
       'Reclutando' => _orange,
       'Finalizado' => const Color(0xFF8798AC),
+      'Cancelado' => _isDark ? Colors.redAccent.shade100 : Colors.red.shade800,
       'Borrador' => const Color(0xFF8798AC),
       _ => UnixColors.link,
     };
@@ -317,6 +391,10 @@ class _PortalEventsState extends State<PortalEvents> {
             style: TextStyle(color: _textColor, fontSize: 14),
           ),
         ],
+        if (blockedByDifficulty) ...[
+          const SizedBox(height: 8),
+          muted(reason),
+        ],
         const SizedBox(height: 12),
         Wrap(
           spacing: 18,
@@ -324,6 +402,10 @@ class _PortalEventsState extends State<PortalEvents> {
           children: [
             if (event['dificultad_etiqueta'] != null)
               badge(event['dificultad_etiqueta'].toString()),
+            if (event['turno_actividad'] == 'todos')
+              badge('Asíncrono · Todos los turnos')
+            else if (event['turno_actividad_etiqueta'] != null)
+              badge(event['turno_actividad_etiqueta'].toString()),
             if (date != null)
               _metadata(
                 Icons.calendar_today_outlined,
@@ -366,7 +448,7 @@ class _PortalEventsState extends State<PortalEvents> {
               },
               icon: const Icon(Icons.visibility_outlined, size: 18),
               label: Text(
-                'Ver ${event['tipo'] == 'Exposición' ? 'foro' : event['tipo'].toString().toLowerCase()}',
+                withCover ? 'Ver detalle' : 'Ver ${event['tipo'] == 'Exposición' ? 'foro' : event['tipo'].toString().toLowerCase()}',
               ),
             ),
             if (widget.adminMode)
@@ -442,6 +524,44 @@ class _PortalEventsState extends State<PortalEvents> {
         ],
       ],
     );
+
+    if (withCover) {
+      return Container(
+        clipBehavior: Clip.antiAlias,
+        decoration: BoxDecoration(
+          color: _cardBackground,
+          border: Border.all(color: _borderColor),
+          borderRadius: BorderRadius.circular(18),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _EventCover(url: event['portada_url'], ratio: 2.5),
+            Padding(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  details,
+                  if (status == 'Publicado') ...[
+                    const SizedBox(height: 12),
+                    muted(
+                      unlimited
+                          ? 'Cupo ilimitado'
+                          : event['disponibles'] == null
+                              ? '$enrolled inscritos'
+                              : available == 0
+                                  ? 'Cupo lleno'
+                                  : '$available lugares disponibles',
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
 
     return Container(
       margin: const EdgeInsets.only(bottom: 16),
@@ -671,7 +791,12 @@ class _PortalEventsState extends State<PortalEvents> {
               },
               style: TextStyle(color: _textColor),
               decoration: InputDecoration(
-                hintText: 'Buscar por nombre del taller...',
+                hintText: switch (_activeType) {
+                  'Evento' => 'Buscar eventos…',
+                  'Taller' => 'Buscar talleres…',
+                  'Exposición' || 'Foro' => 'Buscar foros…',
+                  _ => 'Buscar actividades…',
+                },
                 hintStyle: TextStyle(color: _muted),
                 prefixIcon: Icon(Icons.search, color: _muted),
                 filled: true,
@@ -760,7 +885,38 @@ class _PortalEventsState extends State<PortalEvents> {
         if (_error != null) errorPanel(_error!, _load),
         if (!_loading && _error == null && items.isEmpty)
           emptyPanel('No hay actividades que coincidan con los filtros.'),
-        for (final event in items) _eventCard(event),
+        if (_showShiftBanner && widget.onConfigureShift != null)
+          panel(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Define tu turno para filtrar talleres y foros presenciales según tu horario.'),
+                TextButton(
+                  onPressed: widget.onConfigureShift,
+                  child: const Text('Configurar turno'),
+                ),
+              ],
+            ),
+          ),
+        if (!widget.adminMode && _usesActivityCards(_activeType))
+          LayoutBuilder(
+            builder: (context, constraints) {
+              const gap = 16.0;
+              final width = constraints.maxWidth >= 850
+                  ? (constraints.maxWidth - gap) / 2
+                  : constraints.maxWidth;
+              return Wrap(
+                spacing: gap,
+                runSpacing: gap,
+                children: [
+                  for (final event in items)
+                    SizedBox(width: width, child: _eventCard(event)),
+                ],
+              );
+            },
+          )
+        else
+          for (final event in items) _eventCard(event),
       ],
     );
   }
@@ -981,6 +1137,66 @@ class _EventDetailState extends State<EventDetail> {
     final canEnroll = e['puede_inscribirse'] == true;
 
     final isAdmin = widget.adminMode;
+    final useSummaryStrip = _usesActivityCards(tipo);
+    final colors = Theme.of(context).colorScheme;
+    final status = e['estado']?.toString() ?? '';
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final statusColor = switch (status.toLowerCase()) {
+      'cancelado' || 'cancelada' => colors.error,
+      'publicado' || 'publicada' =>
+        dark ? const Color(0xFF80E0AD) : const Color(0xFF17633F),
+      _ => colors.onSecondaryContainer,
+    };
+    final rawEnrolled = e['inscritos'];
+    final enrolled = rawEnrolled is num ? rawEnrolled : 0;
+    final rawCapacity = e['cupo'];
+    final capacity = rawCapacity is num ? rawCapacity : 0;
+    final unlimited = e['cupo_ilimitado'] == true;
+    final available = e['disponibles'];
+    final enrollmentLabel = unlimited
+        ? '$enrolled inscritos · Cupo ilimitado'
+        : available == null
+            ? '$enrolled inscritos'
+            : '$enrolled inscritos · $available lugares disponibles';
+
+    Widget detailItem(IconData icon, String text) {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 17, color: colors.onSurfaceVariant),
+          const SizedBox(width: 6),
+          Flexible(child: Text(text)),
+        ],
+      );
+    }
+
+    final metadata = Wrap(
+      spacing: 18,
+      runSpacing: 12,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        if (e['dificultad_etiqueta'] != null)
+          badge(e['dificultad_etiqueta'].toString()),
+        if (e['fecha'] != null)
+          detailItem(Icons.calendar_today_outlined, eventDate(e['fecha'])),
+        if (e['fecha_fin'] != null)
+          detailItem(Icons.schedule_outlined, 'Fin: ${eventDate(e['fecha_fin'])}'),
+        if (e['lugar'] != null)
+          detailItem(Icons.location_on_outlined, 'Lugar: ${e['lugar']}'),
+        if (useSummaryStrip)
+          detailItem(Icons.people_outline, enrollmentLabel)
+        else if (unlimited)
+          const Text('Cupo: ilimitado'),
+        if (capacity > 0 && !unlimited)
+          Text('Cupo: $capacity personas'),
+        if ((isAdmin || e['es_encargado'] == true) &&
+            e['pin_asistencia'] != null &&
+            e['pin_asistencia'].toString().isNotEmpty)
+          detailItem(Icons.lock_outline, 'PIN de asistencia: ${e['pin_asistencia']}'),
+        if (e['puntos_xp'] != null && (isAdmin || e['genera_xp'] == true))
+          detailItem(Icons.star_outline, 'Experiencia: ${e['puntos_xp']} XP'),
+      ],
+    );
 
     return PortalScaffold(
       showDataNotice: false,
@@ -991,68 +1207,70 @@ class _EventDetailState extends State<EventDetail> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
 
           children: [
+            if (useSummaryStrip && _coverUri(e['portada_url']) != null) ...[
+              ClipRRect(
+                borderRadius: BorderRadius.circular(14),
+                child: _EventCover(url: e['portada_url'], ratio: 3),
+              ),
+              const SizedBox(height: 20),
+            ],
             // NOMBRE Y ESTADO
 
             Wrap(
               alignment: WrapAlignment.spaceBetween,
 
-              children: [heading('${e['titulo']}'), badge('${e['estado']}')],
+              spacing: 12,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                heading('${e['titulo']}'),
+                if (useSummaryStrip)
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: statusColor.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      child: Text(status, style: TextStyle(
+                        color: statusColor, fontWeight: FontWeight.w600,
+                      )),
+                    ),
+                  )
+                else
+                  badge(status),
+              ],
             ),
 
             Text('${e['descripcion']}'),
 
             const SizedBox(height: 24),
 
-            // INFORMACIÓN GENERAL
-            Wrap(
-              spacing: 24,
-              runSpacing: 14,
-
-              children: [
-                if (e['dificultad_etiqueta'] != null)
-                  badge(e['dificultad_etiqueta'].toString()),
-                if (e['fecha'] != null) Text('📅 ${eventDate(e['fecha'])}'),
-                if (e['fecha_fin'] != null) Text('Fin: ${eventDate(e['fecha_fin'])}'),
-
-                if (e['lugar'] != null) Text('Lugar: ${e['lugar']}'),
-
-                if (e['cupo_ilimitado'] == true ||
-        (e['cupo'] as num? ?? 0) > 0)
-        Text(
-                  e['cupo_ilimitado'] == true
-                      ? 'Cupo: ilimitado'
-                      : 'Cupo: ${e['cupo']} personas',
+            if (useSummaryStrip)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                decoration: BoxDecoration(
+                  color: colors.surfaceContainerHighest.withValues(alpha: 0.45),
+                  border: Border.all(color: colors.outlineVariant),
+                  borderRadius: BorderRadius.circular(12),
                 ),
-
-                if ((isAdmin || e['es_encargado'] == true) &&
-                    e['pin_asistencia'] != null &&
-                    e['pin_asistencia'].toString().isNotEmpty)
-                  Text('PIN de asistencia: ${e['pin_asistencia']}'),
-
-                if (e['puntos_xp'] != null && (isAdmin || e['genera_xp'] == true))
-                  Text('Experiencia: ${e['puntos_xp']} XP'),
-              ],
-            ),
+                child: metadata,
+              )
+            else
+              metadata,
 
             const SizedBox(height: 22),
 
-            // INSCRITOS
-            Text(
-              (e['disponibles'] == null && e['cupo_ilimitado'] != true) ? "${e['inscritos']} inscritos" : e['cupo_ilimitado'] == true
-                  ? '${e['inscritos']} inscritos · Cupo ilimitado'
-                  : '${e['inscritos']} inscritos · '
-                        '${e['disponibles']} lugares disponibles',
-            ),
+            if (!useSummaryStrip) ...[
+              Text(enrollmentLabel),
+              const SizedBox(height: 10),
+            ],
 
-            const SizedBox(height: 10),
-
-            if (e['cupo_ilimitado'] != true && (e['cupo'] as num? ?? 0) > 0)
+            if (!unlimited && capacity > 0)
               LinearProgressIndicator(
-                value: ((e['inscritos'] as num) / (e['cupo'] as num))
-                    .clamp(0, 1)
-                    .toDouble(),
-
-                color: full ? Colors.red : UnixColors.link,
+                value: (enrolled / capacity).clamp(0, 1).toDouble(),
+                color: full ? colors.error : UnixColors.link,
+                borderRadius: BorderRadius.circular(8),
               ),
 
             const SizedBox(height: 20),
@@ -1170,6 +1388,11 @@ class _EventDetailState extends State<EventDetail> {
             ],
 
             if (_busy) const LinearProgressIndicator(),
+
+            if (useSummaryStrip) ...[
+              const Divider(height: 24),
+              const SizedBox(height: 4),
+            ],
 
             // BOTONES SEGÚN EL ROL
             Wrap(
@@ -1310,6 +1533,11 @@ class _EventEditorState extends State<EventEditor> {
   late final TextEditingController _xp;
   late final TextEditingController _pin;
 
+  final _coverUrl = TextEditingController();
+  Uint8List? _coverBytes;
+  bool _coverFromLink = false;
+  bool _pickingCover = false;
+
   final _search = TextEditingController();
 
   late DateTime _date;
@@ -1356,6 +1584,9 @@ class _EventEditorState extends State<EventEditor> {
     super.initState();
 
     final e = widget.event;
+
+    _coverUrl.text = _coverUri(e?['portada_url'])?.toString() ?? '';
+    _coverFromLink = _coverUrl.text.isNotEmpty;
 
     _unlimited = e?['cupo_ilimitado'] == true;
 
@@ -1447,6 +1678,7 @@ class _EventEditorState extends State<EventEditor> {
     _xp.dispose();
     _pin.dispose();
     _search.dispose();
+    _coverUrl.dispose();
 
     super.dispose();
   }
@@ -2160,6 +2392,103 @@ class _EventEditorState extends State<EventEditor> {
 
   // DISEÑO PRINCIPAL
 
+  Future<void> _pickCover() async {
+    setState(() => _pickingCover = true);
+    try {
+      final file = await openFile(acceptedTypeGroups: const [
+        XTypeGroup(
+          label: 'Imágenes',
+          extensions: ['jpg', 'jpeg', 'png', 'webp'],
+          mimeTypes: ['image/jpeg', 'image/png', 'image/webp'],
+          uniformTypeIdentifiers: ['public.image'],
+        ),
+      ]);
+      if (!mounted || file == null) return;
+      if (await file.length() > 5 * 1024 * 1024) {
+        if (mounted) notice(context, 'Selecciona una imagen de hasta 5 MB.');
+        return;
+      }
+      final bytes = await file.readAsBytes();
+      if (!mounted) return;
+      setState(() {
+        _coverBytes = bytes;
+        _coverFromLink = false;
+        _coverUrl.clear();
+      });
+    } catch (_) {
+      if (mounted) notice(context, 'No se pudo abrir la imagen.');
+    } finally {
+      if (mounted) setState(() => _pickingCover = false);
+    }
+  }
+
+  Widget _coverEditor() {
+    final invalidUrl = _coverUrl.text.trim().isNotEmpty &&
+        _coverUri(_coverUrl.text) == null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text('Imagen de portada (opcional)',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 10,
+          runSpacing: 8,
+          children: [
+            OutlinedButton.icon(
+              onPressed: _pickingCover ? null : _pickCover,
+              icon: const Icon(Icons.upload_file_outlined),
+              label: const Text('Subir imagen'),
+            ),
+            OutlinedButton.icon(
+              onPressed: _pickingCover ? null : () {
+                setState(() {
+                  _coverFromLink = true;
+                  _coverBytes = null;
+                });
+              },
+              icon: const Icon(Icons.link),
+              label: const Text('Usar enlace'),
+            ),
+          ],
+        ),
+        if (_coverFromLink) ...[
+          const SizedBox(height: 12),
+          TextField(
+            controller: _coverUrl,
+            keyboardType: TextInputType.url,
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(
+              labelText: 'URL de la imagen',
+              hintText: 'https://…',
+              errorText: invalidUrl ? 'Ingresa un enlace HTTPS válido.' : null,
+            ),
+          ),
+        ],
+        const SizedBox(height: 12),
+        const Text('Vista previa en el catálogo'),
+        const SizedBox(height: 8),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(14),
+          child: _EventCover(url: _coverUrl.text, bytes: _coverBytes),
+        ),
+        if (_coverBytes != null || _coverUrl.text.isNotEmpty)
+          TextButton.icon(
+            onPressed: _pickingCover ? null : () {
+              setState(() {
+                _coverBytes = null;
+                _coverUrl.clear();
+              });
+            },
+            icon: const Icon(Icons.delete_outline),
+            label: const Text('Quitar portada'),
+          ),
+        const SizedBox(height: 8),
+        muted('Vista previa local. El evento se guarda sin cambios de portada.'),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     UnixTheme.watch(context);
@@ -2766,14 +3095,25 @@ class _EventEditorState extends State<EventEditor> {
               panel(
                 child: LayoutBuilder(
                   builder: (ctx, c) {
-                    if (_type == 'Evento') return info;
+                    final isEvent = _type == 'Evento';
+                    final side = isEvent ? _coverEditor() : people;
+                    final mainFields = !isEvent && _usesActivityCards(_type)
+                        ? Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              info,
+                              const SizedBox(height: 20),
+                              panel(child: _coverEditor()),
+                            ],
+                          )
+                        : info;
 
                     if (c.maxWidth < 750) {
                       return Column(
                         children: [
-                          info,
+                          mainFields,
                           const SizedBox(height: 28),
-                          people,
+                          side,
                         ],
                       );
                     }
@@ -2782,10 +3122,10 @@ class _EventEditorState extends State<EventEditor> {
                       crossAxisAlignment: CrossAxisAlignment.start,
 
                       children: [
-                        Expanded(child: info),
+                        Expanded(child: mainFields),
 
                         const SizedBox(width: 28),
-                        Expanded(child: people),
+                        Expanded(child: side),
                       ],
                     );
                   },

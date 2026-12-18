@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:google_sign_in_web/web_only.dart' as web;
@@ -63,6 +64,10 @@ Future<void> main() async {
   final prefs = await SharedPreferences.getInstance();
   String? token = prefs.getString('jwt_token');
   String? rol;
+  int? seccionAdmin;
+  final rutaInicial = kIsWeb
+      ? WidgetsBinding.instance.platformDispatcher.defaultRouteName
+      : '/';
 
   if (token != null && token.trim().isNotEmpty) {
     try {
@@ -87,6 +92,9 @@ Future<void> main() async {
           if (pantallaParaRol(actual) != null) {
             rol = actual;
             await prefs.setString('user_rol', actual);
+            if (decoded['es_superadmin'] == true) {
+              seccionAdmin = AdminPage.seccionParaRuta(rutaInicial);
+            }
           }
         }
       } else if (response.statusCode == 401) {
@@ -102,7 +110,11 @@ Future<void> main() async {
   }
   runApp(
     UnixThemeScope(
-      child: ComunidadApp(tokenInicial: token, rolInicial: rol),
+      child: ComunidadApp(
+        tokenInicial: token,
+        rolInicial: rol,
+        seccionAdmin: seccionAdmin,
+      ),
     ),
   );
 }
@@ -116,7 +128,14 @@ Color get white => UnixColors.text;
 class ComunidadApp extends StatelessWidget {
   final String? tokenInicial;
   final String? rolInicial;
-  const ComunidadApp({super.key, this.tokenInicial, this.rolInicial});
+  final int? seccionAdmin;
+
+  const ComunidadApp({
+    super.key,
+    this.tokenInicial,
+    this.rolInicial,
+    this.seccionAdmin,
+  });
 
   // Configuro el tema general y establezco el acceso como pantalla inicial.
   @override
@@ -126,7 +145,10 @@ class ComunidadApp extends StatelessWidget {
     Widget pantallaInicial;
 
     if (tokenInicial != null && tokenInicial!.trim().isNotEmpty) {
-      pantallaInicial = pantallaParaRol(rolInicial) ?? AccessScreen();
+      final seccion = seccionAdmin;
+      pantallaInicial = seccion == null
+          ? pantallaParaRol(rolInicial) ?? AccessScreen()
+          : AdminPage(seccionInicial: seccion);
     } else {
       pantallaInicial = Builder(
         builder: (context) {
@@ -148,7 +170,17 @@ class ComunidadApp extends StatelessWidget {
       darkTheme: UnixThemes.dark,
       themeMode: UnixTheme.instance.mode,
       themeAnimationDuration: Duration.zero,
-      home: pantallaInicial,
+      routes: {'/': (_) => pantallaInicial},
+      onGenerateInitialRoutes: (_) => [
+        MaterialPageRoute<void>(
+          settings: RouteSettings(
+            name: seccionAdmin == null
+                ? '/'
+                : AdminPage.rutaParaSeccion(seccionAdmin!),
+          ),
+          builder: (_) => pantallaInicial,
+        ),
+      ],
     );
   }
 }
