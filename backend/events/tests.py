@@ -712,9 +712,16 @@ class BE04NivelesXPNegativoYFiltroTurnoTests(APITestCase):
             res_ev = self.client.get(f'/api/eventos/{evento.id}/')
             self.assertTrue(res_ev.data['puede_inscribirse'])
 
-            self.assertEqual(self.client.get(f'/api/actividades/{act_bas.id}/').data['puede_inscribirse'], ok_bas)
-            self.assertEqual(self.client.get(f'/api/actividades/{act_int.id}/').data['puede_inscribirse'], ok_int)
-            self.assertEqual(self.client.get(f'/api/actividades/{act_adv.id}/').data['puede_inscribirse'], ok_adv)
+            res_bas = self.client.get(f'/api/actividades/{act_bas.id}/').data
+            res_int = self.client.get(f'/api/actividades/{act_int.id}/').data
+            res_adv = self.client.get(f'/api/actividades/{act_adv.id}/').data
+
+            self.assertEqual(res_bas['puede_inscribirse'], ok_bas)
+            self.assertEqual(res_bas['bloqueado_por_dificultad'], not ok_bas)
+            self.assertEqual(res_int['puede_inscribirse'], ok_int)
+            self.assertEqual(res_int['bloqueado_por_dificultad'], not ok_int)
+            self.assertEqual(res_adv['puede_inscribirse'], ok_adv)
+            self.assertEqual(res_adv['bloqueado_por_dificultad'], not ok_adv)
 
     def test_filtrado_catalogo_por_turno_cursos_exentos_y_bypass_instructor_externo(self):
         # Fechas futuras en zona America/Cancun: 09:00 AM y 16:00 PM
@@ -783,6 +790,70 @@ class BE04NivelesXPNegativoYFiltroTurnoTests(APITestCase):
             mapa_usr = {a['actividad_id']: a for a in data_usr}
             self.assertTrue(mapa_usr[str(taller_am.id)]['puede_inscribirse'])
             self.assertTrue(mapa_usr[str(foro_pm.id)]['puede_inscribirse'])
+
+    def test_bloqueado_por_dificultad_false_cuando_bloqueo_es_por_cupo_fecha_o_estado(self):
+        ahora = timezone.now()
+        evento = MacroEvento.objects.create(titulo='Evento Bloqueos', estado='publicado', creado_por=self.admin)
+
+        act_llena = Actividad.objects.create(
+            macro_evento=evento, titulo='Taller Lleno', tipo='Taller', estado='publicada',
+            dificultad='avanzado', cupo_maximo=1,
+            fecha_inicio=ahora + timedelta(days=1), fecha_fin=ahora + timedelta(days=2),
+            instructor=self.inst, instructor_respaldo=self.inst, creado_por=self.admin,
+        )
+        AsistenciaActividad.objects.create(usuario=self.profe_user, actividad=act_llena, estado='por_asistir')
+
+        act_vencida = Actividad.objects.create(
+            macro_evento=evento, titulo='Taller Vencido', tipo='Taller', estado='publicada',
+            dificultad='avanzado',
+            fecha_inicio=ahora - timedelta(days=3), fecha_fin=ahora - timedelta(days=1),
+            instructor=self.inst, instructor_respaldo=self.inst, creado_por=self.admin,
+        )
+
+        act_recl = Actividad.objects.create(
+            macro_evento=evento, titulo='Foro Reclutando', tipo='Foro', estado='reclutando',
+            dificultad='avanzado',
+            instructor=self.inst, instructor_respaldo=self.inst, creado_por=self.admin,
+        )
+
+        al_basico = self.crear_alumno_con_turno('blq1', turno='mixto')
+        self.autenticar(al_basico)
+
+        # Ninguno de estos debe marcar bloqueado_por_dificultad=True (su bloqueo es cupo, fecha o estado)
+        for act in (act_llena, act_vencida, act_recl):
+            data = self.client.get(f'/api/actividades/{act.id}/').data
+            self.assertFalse(data['puede_inscribirse'])
+            self.assertFalse(data['bloqueado_por_dificultad'])
+
+        # También aparece en subeventos[] de GET /api/eventos/<uuid>/
+        subeventos = self.client.get(f'/api/eventos/{evento.id}/').data['subeventos']
+        self.assertTrue(all('bloqueado_por_dificultad' in sub for sub in subeventos))
+
+    def test_actividad_fuera_de_horario_etiqueta_y_visibilidad_por_turno(self):
+        inicio_noche = datetime(2027, 1, 15, 23, 0, tzinfo=self.tz_cancun)
+        fin_noche = datetime(2027, 1, 15, 23, 55, tzinfo=self.tz_cancun)
+        ev = MacroEvento.objects.create(titulo='Evento Nocturno', estado='publicado', creado_por=self.admin)
+        taller_noche = Actividad.objects.create(
+            macro_evento=ev, titulo='Taller Nocturno', tipo='Taller', estado='publicada',
+            dificultad='basico', fecha_inicio=inicio_noche, fecha_fin=fin_noche,
+            instructor=self.inst, instructor_respaldo=self.inst, creado_por=self.admin,
+        )
+
+        # Oculta para alumnos en am, pm y mixto
+        for turno_codigo in ('am', 'pm', 'mixto'):
+            al = self.crear_alumno_con_turno(f'fh_{turno_codigo}', turno=turno_codigo)
+            self.autenticar(al)
+            self.assertEqual(self.client.get('/api/actividades/').data, [])
+            self.assertEqual(self.client.get('/api/eventos/').data, [])
+
+        # Visible para alumno no_definido con etiqueta limpia
+        al_nd = self.crear_alumno_con_turno('fh_nd', turno='no_definido')
+        self.autenticar(al_nd)
+        data_nd = self.client.get('/api/actividades/').data
+        self.assertEqual(len(data_nd), 1)
+        self.assertEqual(data_nd[0]['actividad_id'], str(taller_noche.id))
+        self.assertEqual(data_nd[0]['turno_actividad'], 'fuera_de_horario')
+        self.assertEqual(data_nd[0]['turno_actividad_etiqueta'], 'Fuera de horario escolar')
 
 
 @override_settings(REST_FRAMEWORK=REST_SIN_THROTTLE)
@@ -908,6 +979,7 @@ class BE05ExternosEInvitacionesUnSoloUsoTests(APITestCase):
         self.assertEqual(res_crea.status_code, status.HTTP_201_CREATED)
         token = res_crea.data['token']
         inv_id = res_crea.data['invitacion']['invitacion_id']
+        self.assertEqual(res_crea.data['ruta_relativa'], f"/#/invitacion-expositor/{token}")
 
         # El token plano NO está almacenado en PostgreSQL (solo su SHA-256 de 64 chars)
         inv = InvitacionExpositor.objects.get(id=inv_id)
@@ -1050,5 +1122,47 @@ class BE05ExternosEInvitacionesUnSoloUsoTests(APITestCase):
         res_gone = self.client.get(f'/api/invitaciones-expositor/{tok2}/')
         self.assertEqual(res_gone.status_code, status.HTTP_410_GONE)
         self.assertEqual(res_gone.data['codigo'], 'enlace_revocado')
+
+    def test_buscador_candidatos_filtra_en_sql_antes_del_limit_y_valida_limit(self):
+        _, foro = self.crear_foro_en_evento()
+        # Crea un candidato alfabéticamente al final con nombre en minúsculas para probar icontains y slice
+        u_zeta = Usuario.objects.create_user(email='zeta.busqueda@cancun.tecnm.mx', nombre_completo='Zeta Buscable')
+        u_zeta.rol = 'Alumno'
+        u_zeta.save()
+        Alumno.objects.create(usuario=u_zeta, numero_control='21539999', procedencia='ITC')
+
+        self.autenticar(self.profe_user)
+
+        # Con limit=1 y sin ?q=, Zeta no aparece en el primer resultado
+        res_lim1 = self.client.get(f'/api/actividades/{foro.id}/candidatos-expositor/?limit=1')
+        self.assertEqual(res_lim1.status_code, status.HTTP_200_OK)
+        self.assertIsInstance(res_lim1.data, list)
+        self.assertEqual(len(res_lim1.data), 1)
+        self.assertNotEqual(res_lim1.data[0]['usuario_id'], u_zeta.id)
+
+        # Con ?q= y espacios/minúsculas + limit=1, el filtro corre en SQL antes del corte y sí encuentra a Zeta
+        res_q = self.client.get(f'/api/actividades/{foro.id}/candidatos-expositor/?q=%20zeta%20&rol=alumno&limit=1')
+        self.assertEqual(res_q.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(res_q.data), 1)
+        self.assertEqual(res_q.data[0]['usuario_id'], u_zeta.id)
+
+        # También busca por número de control
+        res_nc = self.client.get(f'/api/actividades/{foro.id}/candidatos-expositor/?q=21539999')
+        self.assertEqual(res_nc.status_code, status.HTTP_200_OK)
+        self.assertEqual([c['usuario_id'] for c in res_nc.data], [u_zeta.id])
+
+        # Validación de ?limit= inválido -> 400; >100 se acota sin error
+        self.assertEqual(
+            self.client.get(f'/api/actividades/{foro.id}/candidatos-expositor/?limit=0').status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+        self.assertEqual(
+            self.client.get(f'/api/actividades/{foro.id}/candidatos-expositor/?limit=abc').status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+        self.assertEqual(
+            self.client.get(f'/api/actividades/{foro.id}/candidatos-expositor/?limit=500').status_code,
+            status.HTTP_200_OK,
+        )
 
 
