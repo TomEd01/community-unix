@@ -33,7 +33,8 @@ from .niveles import (
     obtener_resumen_nivel_usuario,
     obtener_turno_usuario,
     clasificar_turno_actividad,
-    actividad_es_visible_para_turno
+    actividad_es_visible_para_turno,
+    evaluar_elegibilidad_actividad_detallada,
 )
 from .invitaciones import(
     ESTADOS_EXTERNO_CON_CATALOGO,
@@ -384,7 +385,7 @@ def serializar_actividad(act, usuario=None, incluir_pin=False, resumen_nivel=Non
 
         ya_inscrito = act.asistencias.filter(usuario_id=usuario.id).exists()
         # Delego en niveles.py la decisión de inscripción, incluido el requisito de XP.
-        puede_inscribirse, motivo_bloqueo = evaluar_elegibilidad_actividad(
+        puede_inscribirse, motivo_bloqueo, bloqueado_por_dificultad = evaluar_elegibilidad_actividad_detallada(
             act,
             usuario,
             inscritos_actuales=inscritos,
@@ -393,6 +394,7 @@ def serializar_actividad(act, usuario=None, incluir_pin=False, resumen_nivel=Non
         )
         data["ya_inscrito"] = ya_inscrito
         data["puede_inscribirse"] = puede_inscribirse
+        data["bloqueado_por_dificultad"] = bloqueado_por_dificultad
         data["motivo_bloqueo"] = motivo_bloqueo
 
         # FR-081 / BE-03: PIN visible solo para Super Admin, responsables y expositores aprobados
@@ -680,7 +682,6 @@ def _serializar_invitacion(inv, incluir_actividad=True):
         }
     return data
 
-
 def _validar_y_reclamar_invitacion(invitacion, actividad, user, permitir_consumida_propia=False):
     """
     Aplica en orden estricto las reglas DEC-036 y DEC-040 dentro de una transacción activa:
@@ -782,7 +783,6 @@ def _validar_y_reclamar_invitacion(invitacion, actividad, user, permitir_consumi
         )
 
     return None
-
 
 def _ejecutar_auto_aprobacion_invitacion(invitacion, actividad, user, safe_data):
     """Auto-aprueba atómicamente al Externo en actividad_expositores (DEC-032)."""
@@ -2364,11 +2364,26 @@ class BuscarCandidatosExpositorView(APIView):
 
         busqueda = (request.query_params.get('q') or '').strip()
         filtro_rol = (request.query_params.get('rol') or 'todos').strip().lower()
+        raw_limit = (request.query_params.get('limit') or '').strip()
+        
+        if raw_limit:
+            try:
+                limite = int(raw_limit)
+                if limite < 1:
+                    raise ValueError
+            except ValueError:
+                return Response(
+                    {"error": "El parámetro 'limit' debe ser un número entero mayor o igual a 1."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            limite = min(limite, 100)
+        else:
+            limite = 30
 
         qs = Usuario.objects.filter(
             is_active=True,
             rol__in=['Alumno', 'Externo'],
-        ).select_related('alumno', 'externo').order_by('nombre_completo')
+        ).select_related('alumno', 'externo').order_by('nombre_completo', 'id')
 
         if filtro_rol == 'alumno':
             qs = qs.filter(rol='Alumno')
@@ -2393,7 +2408,7 @@ class BuscarCandidatosExpositorView(APIView):
         )
 
         candidatos = []
-        for u in qs[:30]:
+        for u in qs[:limite]:
             item = {
                 "usuario_id": u.id,
                 "nombre_completo": u.nombre_completo,
@@ -2527,7 +2542,7 @@ class ActividadInvitacionesView(APIView):
             {
                 "mensaje": "Enlace de invitación generado correctamente. Guárdalo o compártelo ahora; por seguridad no volverá a mostrarse.",
                 "token": raw_token,
-                "ruta_relativa": f"/invitacion-expositor/{raw_token}",
+                "ruta_relativa": f"/#/invitacion-expositor/{raw_token}",
                 "invitacion": _serializar_invitacion(invitacion),
             },
             status=status.HTTP_201_CREATED,
