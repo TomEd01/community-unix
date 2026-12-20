@@ -608,6 +608,32 @@ Si un curso perteneciente a un evento padre permanece en estado Cursando al fina
 **FR-109 — No cancelar el avance del alumno**  
 El alumno no tendrá una acción ordinaria para cancelar un curso como si fuera una actividad presencial. Si deja de avanzar, su registro permanece en el estado que corresponda, por ejemplo `Cursando`.
 
+**FR-119-1 — Estructura modular y constructor por bloques (Super Admin):**   
+Al editar una actividad de tipo `Curso`, el Super Admin accede a un constructor organizado en múltiples **módulos (secciones)** configurables con título y orden propio.
+- Dentro de cada módulo puede agregar elementos de forma flexible mediante la acción **`+ Agregar elemento`**, sin obligación de utilizar todos los tipos (por ejemplo, un módulo puede contener únicamente título, párrafo e imagen). Los tipos de bloque soportados son:
+    1. **Título / Subtítulo**. 
+    2. **Párrafo**. 
+    3. **Listas**
+    3. **Imagen** *(por enlace público embebible o visor `/preview` de Google Drive)*
+    4. **Video** *(únicamente enlace de YouTube)*
+    5. **Documento** *(PDF, Word `.docx` o Google Docs vía visor `/preview` de Google Drive)*
+    6. **Enlace externo** *(por ejemplo, evaluaciones en Moodle u otros sitios externos)*
+  - Al ingresar un enlace, el sistema valida las reglas del tipo elegido, normaliza la URL (ID de YouTube o formato `/preview` de Google Drive) y despliega una **vista previa embebida en vivo** dentro del editor para comprobar antes de guardar que el recurso sea accesible.
+
+**FR-109-2 — Política oficial de plataformas y gestión de enlaces (cero carga de archivos pesados):**   
+La plataforma no almacena archivos binarios de video ni documentos pesados en el servidor; todo recurso multimedia o documental se referencia por enlace.
+  - **Videos:** se acepta **únicamente YouTube** (en modalidad *Público* o *No listado*). No se admite Google Drive para video debido a limitaciones de cuota y de medición de reproducción.
+  - **Documentos e imágenes embebidas:** se admite **Google Drive mediante el visor `/preview`** (PDF, Word `.docx`, Google Docs e imágenes), así como enlaces directos públicos para imágenes.
+  - **Responsabilidad operativa:** en el acuerdo por correo electrónico con cada instructor, la administración deberá indicar explícitamente los requisitos de acceso público del enlace (YouTube público/no listado y Google Drive configurado como *«Cualquier persona con el enlace puede ver»*).
+
+**FR-119-3 — Visualización integrada y barra de progreso por módulo (vista del miembro):**  
+Cada módulo muestra su propia **barra de progreso individual** y renderiza los recursos dentro de la misma interfaz mediante contenedores embebidos equivalentes según plataforma (`iframe`/`HtmlElementView` en Web y `WebView` en móvil), acompañados de un botón discreto de respaldo *«Abrir en nueva pestaña»*.
+  - El progreso del módulo se calcula sobre sus elementos obligatorios bajo las siguientes reglas:
+    1. **Texto, imágenes y documentos (`/preview`):** se marcan completados al llegar al final del **scroll** del módulo o al abrir el recurso. Si el contenido del módulo es breve y cabe completo en pantalla sin barra de desplazamiento, se marca completado automáticamente tras unos segundos de lectura (3 a 5 segundos) o al presionar *«Siguiente módulo»*.
+    2. **Videos de YouTube:** llegar al final del scroll no basta si el módulo contiene un video obligatorio; el bloque requiere al menos **70 % de reproducción** para marcarse como completado.
+    3. **Enlaces externos (ej. Moodle):** requieren que el usuario haga clic para abrir el enlace (registrando la apertura sin verificar calificaciones externas).
+  - Cuando todos los módulos obligatorios alcanzan el **100 %**, el curso cambia automáticamente a estado **`terminado`** y acredita el XP individual correspondiente (para el rol `Alumno`).
+
 > **Exención de filtro por turno:** Los cursos asíncronos son visibles para todos los turnos (`AM`, `PM`, `Mixto` y `No definido`), sujetos únicamente a la regla de dificultad para alumnos.
 
 ## 6.11 XP, niveles y penalizaciones
@@ -931,8 +957,8 @@ La regla completa de propagación al finalizar el evento padre todavía debe esp
 | RN-036 | **Permanencia en ``Reclutando``**: Aprobar expositores (incluso al alcanzar el máximo de 10) **no devuelve automáticamente** la actividad al estado ``Borrador``. El estado ``Reclutando`` funciona visualmente como un borrador privado visible para los expositores aceptados mientras se prepara la actividad. |
 | RN-037| No re-postulación y corrección de error humano:** Un alumno cuya solicitud de expositor haya sido rechazada **no podrá volver a postularse** a la misma actividad. Si el rechazo ocurrió por error humano del revisor, un instructor autorizado o Super Admin podrá **agregarlo/asignarlo manualmente** con sus permisos de gestión (respetando el tope de 10 y dejando registro auditable). |
 | RN-038 | **Búsqueda e invitación directa de expositores**: Super Admin e instructores autorizados podrán buscar alumnos y externos registrados para invitarlos a una actividad en estado ``Reclutando``. Si un ``Instructor`` desea impartir un tema puede agregarse como responsable adicional; si participa como asistente sin ser responsable, puede decidir exponer sin requerir privilegios de expositor. |
-
-
+| RN-039 | **Contingencia ante recursos rotos o inaccesibles:**.  Ningún alumno debe quedar bloqueado ni recibir penalizaciones (especialmente los `-195 XP` en cursos hijos al cierre del Evento Padre) por un enlace externo eliminado, privado o roto. **Videos de YouTube:** si el reproductor oficial reporta un error real del video (códigos `100` eliminado/privado, `101`/`150` inserción bloqueada por el propietario o `2` enlace inválido) o no logra cargar tras un tiempo límite razonable, el sistema **omite automáticamente la regla del 70 %** para ese bloque, permite completar el módulo y guarda una **marca silenciosa de recurso roto** para alertar al Super Admin. **Documentos e imágenes (`/preview`):** al completarse por scroll o apertura del enlace, un fallo de carga o permisos de Google Drive no impide avanzar; adicionalmente se ofrecerá al usuario una opción discreta de *«Reportar enlace roto»* para aviso administrativo. |
+| RN-040 | **Estabilidad del progreso ante ediciones posteriores:**. Cada módulo y cada bloque dentro del temario del curso debe conservar un **identificador único e inmutable** para que correcciones de texto o reordenamientos no invaliden el avance registrado por los alumnos.. Si un curso ya publicado recibe modificaciones o nuevos bloques, los alumnos que ya se encontraban en estado **`terminado`** conservan su estado y su XP acreditado sin regresión; los cambios aplican únicamente a nuevos inscritos o alumnos aún en estado **`cursando`**. |
 ---
 
 # 9. Ubicaciones y geocercas
@@ -1029,6 +1055,9 @@ Este apartado describe conceptos que el producto necesita representar. No es un 
 | Historial de XP | Libro de movimientos de puntos, penalizaciones y reversiones. |
 | Notificación | Mensaje dirigido a un usuario y asociado opcionalmente a evento o actividad. |
 | Auditoría | Registro de acciones administrativas y correcciones sensibles. |
+
+> **Contenido y progreso de Cursos (`JSONB` + tabla de avance):**.  La estructura editable del curso (lista ordenada de módulos y bloques con `id` fijo, tipo, contenido/URL normalizada y bandera de obligatoriedad) se almacena en la columna `actividades.contenido_bloques` (`jsonb`).   El avance individual de cada alumno **no** se escribe dentro del `jsonb` de la actividad; se registra en una tabla relacional dedicada de progreso por bloque (`usuario_id`, `actividad_id`, `modulo_id`, `bloque_id`, estado de completado, motivo de exención por recurso roto y fecha de actualización) para calcular las barras de progreso por módulo sin contención de escritura.
+
 
 ## 11.2 Relaciones funcionales esperadas
 
@@ -1239,6 +1268,9 @@ La cancelación no equivale a eliminar. Borrar una actividad con inscripciones, 
 ## 16.2 Doble consecuencia de un curso incompleto
 
 Para un curso hijo que permanece `Cursando` al finalizar el evento padre, el alumno pierde su proporción del XP global y recibe -195 XP. Esta regla está confirmada, pero deberá explicarse claramente al usuario para evitar que parezca una deducción duplicada accidental.
+
+- **Enlaces privados o caídos en cursos asíncronos:** Los recursos en YouTube o Google Drive configurados como privados o eliminados por terceros podrían impedir a un alumno terminar un curso hijo antes del cierre del Evento Padre. **Mitigación:** validación previa mediante vista previa embebida en el panel del Super Admin, instrucciones explícitas de configuración pública en el correo al instructor, omisión automática del requisito del 70 % ante códigos reales de error del reproductor de YouTube y registro silencioso de enlace roto para corrección administrativa.
+
 
 ## 16.3 Exposición de datos personales
 
