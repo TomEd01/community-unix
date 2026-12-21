@@ -1,3 +1,4 @@
+import 'portal/speaker_invitations.dart';
 import 'theme/unix_lexus_portrait.dart';
 import 'theme/unix_theme.dart';
 import 'dart:async';
@@ -65,9 +66,9 @@ Future<void> main() async {
   String? token = prefs.getString('jwt_token');
   String? rol;
   int? seccionAdmin;
-  final rutaInicial = kIsWeb
-      ? WidgetsBinding.instance.platformDispatcher.defaultRouteName
-      : '/';
+  final rutaInicial = WidgetsBinding.instance.platformDispatcher.defaultRouteName;
+  final invitationToken = speakerInvitationToken(rutaInicial) ??
+      (kIsWeb ? speakerInvitationToken(Uri.base.fragment) : null);
 
   if (token != null && token.trim().isNotEmpty) {
     try {
@@ -114,6 +115,7 @@ Future<void> main() async {
         tokenInicial: token,
         rolInicial: rol,
         seccionAdmin: seccionAdmin,
+        invitationToken: invitationToken,
       ),
     ),
   );
@@ -129,12 +131,14 @@ class ComunidadApp extends StatelessWidget {
   final String? tokenInicial;
   final String? rolInicial;
   final int? seccionAdmin;
+  final String? invitationToken;
 
   const ComunidadApp({
     super.key,
     this.tokenInicial,
     this.rolInicial,
     this.seccionAdmin,
+    this.invitationToken,
   });
 
   // Configuro el tema general y establezco el acceso como pantalla inicial.
@@ -144,7 +148,17 @@ class ComunidadApp extends StatelessWidget {
     // Lógica de enrutamiento inicial
     Widget pantallaInicial;
 
-    if (tokenInicial != null && tokenInicial!.trim().isNotEmpty) {
+    final invite = invitationToken;
+    if (invite != null) {
+      final destination = pantallaParaRol(rolInicial);
+      pantallaInicial = destination == null
+          ? AccessScreen(invitationToken: invite)
+          : speakerInvitationDestination(
+              token: invite,
+              isExternal: rolInicial == 'externo',
+              destination: destination,
+            );
+    } else if (tokenInicial != null && tokenInicial!.trim().isNotEmpty) {
       final seccion = seccionAdmin;
       pantallaInicial = seccion == null
           ? pantallaParaRol(rolInicial) ?? AccessScreen()
@@ -173,7 +187,9 @@ class ComunidadApp extends StatelessWidget {
       routes: {'/': (_) => pantallaInicial},
       onGenerateInitialRoutes: (_) => [
         MaterialPageRoute<void>(
-          settings: RouteSettings(
+          settings: invite != null
+              ? speakerInvitationSettings(invite)
+              : RouteSettings(
             name: seccionAdmin == null
                 ? '/'
                 : AdminPage.rutaParaSeccion(seccionAdmin!),
@@ -186,7 +202,9 @@ class ComunidadApp extends StatelessWidget {
 }
 
 class AccessScreen extends StatefulWidget {
-  const AccessScreen({super.key});
+  const AccessScreen({super.key, this.invitationToken});
+
+  final String? invitationToken;
 
   @override
   State<AccessScreen> createState() => _AccessScreenState();
@@ -289,11 +307,14 @@ class _AccessScreenState extends State<AccessScreen> {
 
       // Sustituyo la pantalla actual para que el usuario continúe el registro.
       if (esNuevo && rol != 'superadmin') {
+        final invite = widget.invitationToken;
         Navigator.of(context).pushReplacement(
           MaterialPageRoute(
+            settings: speakerInvitationSettings(invite),
             builder: (context) {
               UnixTheme.watch(context);
               return OnboardingPage(
+                invitationToken: invite,
                 onboardingToken: onboardingToken,
                 email: email,
                 nombre: nombre ?? '',
@@ -315,10 +336,22 @@ class _AccessScreenState extends State<AccessScreen> {
         await prefs.setString('jwt_token', onboardingToken);
         await prefs.setString('user_rol', rol);
         if (!mounted) return;
+        final invite = widget.invitationToken;
         debugPrint('Navegación después de Google: $rol');
         Navigator.of(
           context,
-        ).pushReplacement(MaterialPageRoute(builder: (_) => destination));
+        ).pushReplacement(
+          MaterialPageRoute(
+            settings: speakerInvitationSettings(invite),
+            builder: (_) {
+              return invite == null ? destination : speakerInvitationDestination(
+                token: invite,
+                isExternal: rol == 'externo',
+                destination: destination,
+              );
+            },
+          ),
+        );
       }
     } catch (error) {
       // Presento el error de conexión sin actualizar una pantalla desmontada.

@@ -114,15 +114,25 @@ class PortalApi {
     _ => 'Evento',
   };
 
+  static String apiState(Object? value) =>
+      switch ((value ?? '').toString().trim().toLowerCase()) {
+        '' => 'borrador',
+        'en curso' => 'en_curso',
+        'publicada' => 'publicado',
+        'finalizada' => 'finalizado',
+        'cancelada' => 'cancelado',
+        final state => state,
+      };
+
+  static String stateLabel(Object? value) {
+    final state = apiState(value);
+    if (state == 'en_curso') return 'En curso';
+    return state[0].toUpperCase() + state.substring(1);
+  }
+
   static Map<String, dynamic> adminRecord(Map<String, dynamic> raw) {
     final macro = raw['actividad_id'] == null;
-    final state = switch ((raw['estado'] ?? 'borrador').toString().toLowerCase()) {
-      'publicada' => 'publicado',
-      'finalizada' => 'finalizado',
-      'cancelada' => 'cancelado',
-      'reclutando' => 'reclutando',
-      final value => value,
-    };
+    final state = apiState(raw['estado']);
     final instructor = raw['instructor'];
     final responsables = records(raw['responsables']);
     final respaldo = raw['instructor_respaldo'];
@@ -130,9 +140,7 @@ class PortalApi {
       ...raw,
       'id': macro ? raw['macro_evento_id'] : raw['actividad_id'],
       'tipo': macro ? 'Evento' : uiType(raw['tipo']),
-      'estado': state.isEmpty
-          ? 'Borrador'
-          : state[0].toUpperCase() + state.substring(1),
+      'estado': stateLabel(state),
       'fecha': raw['fecha_inicio'],
       'cupo': raw['cupo_maximo'] ?? 0,
       'cupo_ilimitado': raw['cupo_ilimitado'] == true,
@@ -260,7 +268,7 @@ class PortalApi {
       'descripcion': data['descripcion'] ?? '',
       'tipo': type,
       if (data['dificultad'] != null) 'dificultad': data['dificultad'],
-      'estado': data['estado'].toString().toLowerCase(),
+      'estado': apiState(data['estado']),
       'fecha_inicio': data['fecha'],
       'fecha_fin': type == 'curso' ? null : data['fecha_fin'],
       'lugar': type == 'curso' ? 'En línea' : data['lugar'],
@@ -292,7 +300,7 @@ class PortalApi {
         ? <String, dynamic>{
             'titulo': data['titulo'],
             'descripcion': data['descripcion'] ?? '',
-            'estado': data['estado'].toString().toLowerCase(),
+            'estado': apiState(data['estado']),
             if (data['dificultad'] != null)
               'dificultad': data['dificultad'],
             'fecha_inicio': data['fecha'],
@@ -305,8 +313,8 @@ class PortalApi {
                   .map((sub) => activityPayload({
                     ...sub,
                     'es_subevento': true,
-                    if (data['estado'] == 'Finalizado')
-                      'estado': 'Finalizado',
+                    if (apiState(data['estado']) == 'finalizado')
+                      'estado': 'finalizado',
                   }))
                   .toList(),
           }
