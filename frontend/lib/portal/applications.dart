@@ -1,9 +1,9 @@
-import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import '../theme/unix_theme.dart';
 import 'api.dart';
 import 'courses.dart' show requiredText;
 import 'ui.dart';
+import 'speaker_invitations.dart';
 
 String applicationStatus(dynamic value) {
   final state = value?.toString().toLowerCase() ?? '';
@@ -46,7 +46,11 @@ class SpeakerCapacity extends StatelessWidget {
 }
 
 class ApplicationDialog extends StatefulWidget {
-  const ApplicationDialog({super.key});
+  const ApplicationDialog({super.key, this.title = 'Quiero ser Expositor',
+    this.submitLabel = 'Enviar solicitud'});
+
+  final String title;
+  final String submitLabel;
   @override
   State<ApplicationDialog> createState() => _ApplicationDialogState();
 }
@@ -67,7 +71,7 @@ class _ApplicationDialogState extends State<ApplicationDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Quiero ser Expositor'),
+    title: Text(widget.title),
     content: SizedBox(
       width: 560,
       child: SingleChildScrollView(
@@ -111,8 +115,107 @@ class _ApplicationDialogState extends State<ApplicationDialog> {
             });
           }
         },
-        child: const Text('Enviar solicitud'),
+        child: Text(widget.submitLabel),
       ),
+    ],
+  );
+}
+
+class _SpeakerCandidateDialog extends StatefulWidget {
+  const _SpeakerCandidateDialog({required this.activityId});
+  final String activityId;
+
+  @override
+  State<_SpeakerCandidateDialog> createState() => _SpeakerCandidateDialogState();
+}
+
+class _SpeakerCandidateDialogState extends State<_SpeakerCandidateDialog> {
+  String _query = '';
+  String _role = 'todos';
+  late Future<List<Map<String, dynamic>>> _results;
+
+  @override
+  void initState() {
+    super.initState();
+    _results = _search();
+  }
+
+  Future<List<Map<String, dynamic>>> _search() async => records(
+    await PortalApi.adminRequest(
+      '/actividades/${widget.activityId}/candidatos-expositor/',
+      query: {'q': _query.trim(), 'rol': _role, 'limit': '30'},
+    ),
+  );
+
+  void _reload() => setState(() => _results = _search());
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Asignar expositor'),
+    content: SizedBox(
+      width: 520,
+      height: 400,
+      child: Column(
+        children: [
+          TextField(
+            onChanged: (value) => _query = value,
+            onSubmitted: (_) => _reload(),
+            decoration: InputDecoration(
+              labelText: 'Nombre, correo o número de control',
+              suffixIcon: IconButton(
+                onPressed: _reload,
+                icon: const Icon(Icons.search),
+                tooltip: 'Buscar',
+              ),
+            ),
+          ),
+          DropdownButton<String>(
+            value: _role,
+            items: const [
+              DropdownMenuItem(value: 'todos', child: Text('Todos')),
+              DropdownMenuItem(value: 'alumno', child: Text('Alumno')),
+              DropdownMenuItem(value: 'externo', child: Text('Externo')),
+            ],
+            onChanged: (role) {
+              if (role == null) return;
+              _role = role;
+              _reload();
+            },
+          ),
+          Expanded(
+            child: FutureBuilder<List<Map<String, dynamic>>>(
+              future: _results,
+              builder: (context, snapshot) {
+                if (snapshot.connectionState != ConnectionState.done) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                if (snapshot.hasError) {
+                  return errorPanel(errorText(snapshot.error!), _reload);
+                }
+                final candidates = snapshot.data ?? [];
+                if (candidates.isEmpty) return emptyPanel('No hay candidatos.');
+                return ListView.builder(
+                  itemCount: candidates.length,
+                  itemBuilder: (_, index) {
+                    final candidate = candidates[index];
+                    final id = int.tryParse('${candidate['usuario_id']}');
+                    final assigned = candidate['ya_es_expositor'] == true;
+                    return ListTile(
+                      title: Text('${candidate['nombre_completo'] ?? ''}'),
+                      subtitle: Text('${candidate['rol'] ?? ''} · ${candidate['numero_control'] ?? ''}'),
+                      trailing: assigned ? const Text('Ya asignado') : null,
+                      onTap: assigned || id == null ? null : () => Navigator.pop(context, id),
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(onPressed: () => Navigator.pop(context), child: const Text('Volver')),
     ],
   );
 }
@@ -179,45 +282,9 @@ class _EventApplicationsState extends State<EventApplications> {
     final activityId = widget.event['id'];
     if (activityId == null || !_canAssign) return;
 
-    final formKey = GlobalKey<FormState>();
-    var input = '';
     final userId = await showDialog<int>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Asignar expositor'),
-        content: Form(
-          key: formKey,
-          child: TextFormField(
-            autofocus: true,
-            keyboardType: TextInputType.number,
-            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-            decoration: const InputDecoration(
-              labelText: 'ID de usuario',
-              helperText: 'Alumno o Externo · ID interno de la cuenta',
-              helperMaxLines: 2,
-            ),
-            onChanged: (value) => input = value,
-            validator: (value) {
-              final id = int.tryParse(value ?? '');
-              return id == null || id <= 0 ? 'Ingresa un ID válido.' : null;
-            },
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Volver'),
-          ),
-          FilledButton(
-            onPressed: () {
-              if (formKey.currentState?.validate() == true) {
-                Navigator.pop(dialogContext, int.parse(input));
-              }
-            },
-            child: const Text('Asignar'),
-          ),
-        ],
-      ),
+      builder: (_) => _SpeakerCandidateDialog(activityId: '$activityId'),
     );
     if (!mounted || userId == null || !_canAssign) return;
 
@@ -303,6 +370,24 @@ class _EventApplicationsState extends State<EventApplications> {
               approved: d['expositores_aprobados'], available: d['cupos_disponibles']),
             const SizedBox(height: 16),
             Text('Estado: $state'),
+            if (widget.event['id'] != null &&
+                ['foro', 'taller'].contains(PortalApi.apiType(widget.event['tipo'])))
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  onPressed: _busy ? null : () async {
+                    await Navigator.of(context).push(MaterialPageRoute<void>(
+                      builder: (_) => SpeakerInvitationManager(
+                        activityId: '${widget.event['id']}',
+                        canGenerate: !historical && state == 'reclutando',
+                      ),
+                    ));
+                    if (mounted) await _load();
+                  },
+                  icon: const Icon(Icons.link),
+                  label: const Text('Invitaciones de expositores'),
+                ),
+              ),
             if (_canAssign)
               Align(
                 alignment: Alignment.centerLeft,

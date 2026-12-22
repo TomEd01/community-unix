@@ -1,3 +1,5 @@
+import '../portal/api.dart';
+import '../portal/ui.dart';
 import '../portal/dashboard.dart';
 import '../portal/courses.dart';
 import '../portal/events.dart';
@@ -42,6 +44,10 @@ class _ExternoPageState extends State<ExternoPage> {
 
   bool _loadingProfile = false;
   bool _loggingOut = false;
+  bool _integrating = false;
+  String? _integrationState;
+  String? _integrationMessage;
+  bool _canBrowse = false;
 
   final List<_NavItem> _items = [
     _NavItem(icon: Icons.home_rounded, label: 'Inicio'),
@@ -49,7 +55,7 @@ class _ExternoPageState extends State<ExternoPage> {
     _NavItem(icon: Icons.event_rounded, label: 'Eventos'),
     _NavItem(icon: Icons.groups_rounded, label: 'Comunidad'),
     _NavItem(icon: Icons.person_rounded, label: 'Mi perfil'),
-    _NavItem(icon: Icons.co_present_outlined, label: 'Exposiciones'),
+    _NavItem(icon: Icons.co_present_outlined, label: 'Foros'),
   ];
 
   @override
@@ -114,6 +120,9 @@ class _ExternoPageState extends State<ExternoPage> {
         _nombre = nombre.isEmpty ? 'Externo' : nombre;
         _usuarioId = id;
         _avatarSeed = seed;
+        _integrationState = decoded['estado_integracion']?.toString();
+        _integrationMessage = decoded['mensaje_estado_externo']?.toString();
+        _canBrowse = decoded['puede_ver_catalogo'] == true;
       });
     } catch (error) {
       if (!mounted) return;
@@ -601,7 +610,75 @@ class _ExternoPageState extends State<ExternoPage> {
     );
   }
 
+  Future<void> _integrate() async {
+    if (_integrating || _loadingProfile || _loggingOut ||
+        _integrationState != 'invitado_integracion') return;
+    setState(() => _integrating = true);
+    try {
+      await PortalApi.adminRequest('/auth/externo/integrarse/', method: 'POST');
+      if (mounted) await _loadProfile();
+    } catch (error) {
+      if (mounted) notice(context, errorText(error));
+    } finally {
+      if (mounted) setState(() => _integrating = false);
+    }
+  }
+
+  Widget _integrationPanel() {
+    final title = switch (_integrationState) {
+      'en_espera_asignacion' => 'En espera de asignación',
+      'asignado' => 'Actividad asignada',
+      'invitado_integracion' => 'Invitación para integrarte',
+      _ => 'Tu participación',
+    };
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          panel(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                heading(title),
+                if (_integrationMessage?.isNotEmpty == true) ...[
+                  const SizedBox(height: 12),
+                  Text(_integrationMessage!),
+                ],
+                if (_integrationState == 'invitado_integracion') ...[
+                  const SizedBox(height: 16),
+                  FilledButton(
+                    onPressed: _integrating || _loadingProfile || _loggingOut
+                        ? null : _integrate,
+                    child: Text(_integrating ? 'Integrando…' : 'Integrarme'),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          if (_integrationState == 'asignado') ...[
+            const SizedBox(height: 20),
+            const PortalEvents(type: 'Exposición', assignedOnly: true),
+            const SizedBox(height: 20),
+            const PortalEvents(type: 'Taller', assignedOnly: true),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildCurrentPage() {
+    if (_selectedIndex != 4) {
+      if (_integrationState == null && _loadingProfile) {
+        return const Center(child: CircularProgressIndicator());
+      }
+      if (_integrationState == 'en_espera_asignacion' ||
+          _integrationState == 'asignado' ||
+          !_canBrowse ||
+          (_selectedIndex == 0 && _integrationState == 'invitado_integracion')) {
+        return _integrationPanel();
+      }
+    }
     switch (_selectedIndex) {
       case 0:
         return PortalDashboard(nombre: _nombre, alumno: false);

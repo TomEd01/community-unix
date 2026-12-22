@@ -1,3 +1,4 @@
+import '../portal/speaker_invitations.dart';
 import 'widgets/alumno_turno.dart';
 import '../theme/unix_registration_layout.dart';
 import '../backend_config.dart';
@@ -26,11 +27,13 @@ class OnboardingPage extends StatefulWidget {
     required this.onboardingToken,
     required this.email,
     required this.nombre,
+    this.invitationToken,
   });
 
   final String onboardingToken;
   final String email;
   final String nombre;
+  final String? invitationToken;
 
   @override
   State<OnboardingPage> createState() => _OnboardingPageState();
@@ -52,7 +55,9 @@ class _OnboardingPageState extends State<OnboardingPage> {
   // qué campos muestro y qué información preparo para cada perfil.
   final _formKey = GlobalKey<FormState>();
 
-  UserRole role = UserRole.alumno;
+  late UserRole role = widget.invitationToken == null
+      ? UserRole.alumno
+      : UserRole.externo;
   String _turno = 'no_definido';
   ExternalExperience? externalExperience;
 
@@ -299,12 +304,19 @@ class _OnboardingPageState extends State<OnboardingPage> {
       }
 
       if (!mounted) return;
+      final invite = widget.invitationToken;
+      final nextPage = invite == null ? destination : speakerInvitationDestination(
+        token: invite,
+        isExternal: role == UserRole.externo,
+        destination: destination,
+      );
       // Reemplazo onboarding para que volver atrás no reenvíe el mismo registro.
       Navigator.of(context).pushReplacement(
         MaterialPageRoute(
+          settings: speakerInvitationSettings(invite),
           builder: (context) {
             UnixTheme.watch(context);
-            return destination;
+            return nextPage;
           },
         ),
       );

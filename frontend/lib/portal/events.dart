@@ -1,5 +1,4 @@
 import 'dart:math';
-import 'dart:typed_data' show Uint8List;
 
 import 'package:file_selector/file_selector.dart';
 
@@ -66,6 +65,7 @@ class _EventCover extends StatelessWidget {
 
 class PortalEvents extends StatefulWidget {
   final bool adminMode;
+  final bool assignedOnly;
   final VoidCallback? onCreate;
   final VoidCallback? onConfigureShift;
   final String? type;
@@ -75,6 +75,7 @@ class PortalEvents extends StatefulWidget {
     this.onCreate,
     this.onConfigureShift,
     this.adminMode = false,
+    this.assignedOnly = false,
     this.type,
   });
 
@@ -87,7 +88,7 @@ class _PortalEventsState extends State<PortalEvents> {
   String _query = '';
   String _originalRole = '';
   bool _showShiftBanner = false;
-  bool _assignedOnly = false;
+  late bool _assignedOnly;
   String _catalogType = 'Evento';
   String get _activeType => widget.type ?? _catalogType;
   String _state = 'Todos';
@@ -106,6 +107,7 @@ class _PortalEventsState extends State<PortalEvents> {
   @override
   void initState() {
     super.initState();
+    _assignedOnly = widget.assignedOnly;
     _load();
   }
 
@@ -224,13 +226,16 @@ class _PortalEventsState extends State<PortalEvents> {
     }
   }
 
+  Iterable<Map<String, dynamic>> get _catalogEvents => _events.where(
+    (event) => PortalApi.apiType(event['tipo']) == PortalApi.apiType(_activeType),
+  );
+
   List<Map<String, dynamic>> get _visibleEvents {
-    final items = _events.where((event) {
-      final status = '${event['estado']}';
+    final items = _catalogEvents.where((event) {
+      final status = PortalApi.apiState(event['estado']);
       final title = '${event['titulo']}'.toLowerCase();
 
-      return (event['tipo'] == _activeType) &&
-          (_state == 'Todos' || status == _state) &&
+      return (_state == 'Todos' || status == PortalApi.apiState(_state)) &&
           title.contains(_query);
     }).toList();
 
@@ -331,9 +336,7 @@ class _PortalEventsState extends State<PortalEvents> {
     final unlimited = event['cupo_ilimitado'] == true;
     final date = _date(event['fecha']);
     final reason = event['motivo_bloqueo']?.toString() ?? '';
-    final blockedByDifficulty = _originalRole == 'alumno' &&
-        event['puede_inscribirse'] == false &&
-        reason.startsWith('Necesitas al menos ');
+    final blockedByDifficulty = event['bloqueado_por_dificultad'] == true;
 
 
     final progress = unlimited || capacity <= 0
@@ -391,9 +394,11 @@ class _PortalEventsState extends State<PortalEvents> {
             style: TextStyle(color: _textColor, fontSize: 14),
           ),
         ],
-        if (blockedByDifficulty) ...[
+        if (!widget.adminMode && event['puede_inscribirse'] == false &&
+            (blockedByDifficulty || reason.isNotEmpty)) ...[
           const SizedBox(height: 8),
-          muted(reason),
+          if (blockedByDifficulty) badge('Dificultad bloqueada'),
+          if (reason.isNotEmpty) muted(reason),
         ],
         const SizedBox(height: 12),
         Wrap(
@@ -623,13 +628,11 @@ class _PortalEventsState extends State<PortalEvents> {
     UnixTheme.watch(context);
 
     final items = _visibleEvents;
-    final events = _events.where(
-      (event) => event['tipo'] == _activeType,
-    );
+    final events = _catalogEvents.toList();
 
     final total = events.length;
-    final published = events.where((e) => e['estado'] == 'Publicado').length;
-    final recruiting = events.where((e) => e['estado'] == 'Reclutando').length;
+    final published = events.where((e) => PortalApi.apiState(e['estado']) == 'publicado').length;
+    final recruiting = events.where((e) => PortalApi.apiState(e['estado']) == 'reclutando').length;
     final enrolled = events.fold<int>(
       0,
       (sum, event) => sum + _number(event['inscritos']),
@@ -637,11 +640,12 @@ class _PortalEventsState extends State<PortalEvents> {
 
     final filters = [
       'Todos',
-      if (widget.adminMode || _events.any((e) => e['estado'] == 'Borrador')) 'Borrador',
+      if (widget.adminMode || events.any((e) => PortalApi.apiState(e['estado']) == 'borrador')) 'Borrador',
       'Reclutando',
       'Publicado',
+      if (PortalApi.apiType(_activeType) != 'evento') 'En curso',
       'Finalizado',
-      if (_events.any((e) => e['estado'] == 'Cancelado')) 'Cancelado',
+      if (events.any((e) => PortalApi.apiState(e['estado']) == 'cancelado')) 'Cancelado',
     ];
 
     return Column(
@@ -865,8 +869,8 @@ class _PortalEventsState extends State<PortalEvents> {
               ChoiceChip(
                 label: Text(
                   status == 'Todos'
-                      ? '$status (${_events.length})'
-                      : '$status (${_events.where((e) => e['estado'] == status).length})',
+                      ? '$status (${events.length})'
+                      : '$status (${events.where((e) => PortalApi.apiState(e['estado']) == PortalApi.apiState(status)).length})',
                 ),
                 selected: _state == status,
                 selectedColor: _orange,
@@ -1632,7 +1636,7 @@ class _EventEditorState extends State<EventEditor> {
 
     _hasStartDate = e == null || e['fecha'] != null || widget.initialDate != null;
     _endDate = DateTime.tryParse('${e?['fecha_fin'] ?? ''}')?.toLocal();
-    _state = e?['estado'] ?? 'Borrador';
+    _state = PortalApi.stateLabel(e?['estado']);
 
     _type = e?['tipo'] ?? widget.defaultType;
 
@@ -2644,7 +2648,8 @@ class _EventEditorState extends State<EventEditor> {
                       _place.clear();
                     }
                     _type = value;
-                    if (_type == 'Curso' && _state == 'Reclutando') {
+                    if ((_type == 'Curso' && _state == 'Reclutando') ||
+                        (_type == 'Evento' && _state == 'En curso')) {
                       _state = 'Borrador';
                     }
                   });
@@ -2697,7 +2702,7 @@ class _EventEditorState extends State<EventEditor> {
 
           decoration: const InputDecoration(labelText: 'Estado'),
 
-          items: ['Borrador', if (_type != 'Curso' || _state == 'Reclutando') 'Reclutando', 'Publicado', 'Finalizado', if (_state == 'Cancelado') 'Cancelado'].map((s) {
+          items: ['Borrador', if (_type != 'Curso' || _state == 'Reclutando') 'Reclutando', 'Publicado', if (_type != 'Evento' || _state == 'En curso') 'En curso', 'Finalizado', if (_state == 'Cancelado') 'Cancelado'].map((s) {
             return DropdownMenuItem<String>(value: s, child: Text(s));
           }).toList(),
 
