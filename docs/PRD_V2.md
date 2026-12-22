@@ -43,7 +43,7 @@ Si el equipo encuentra una contradicción real, deberá documentarla y solicitar
 
 Comunidad UNIX ITC es una plataforma para organizar la participación de alumnos, instructores y miembros externos en actividades académicas y eventos del Tecnológico. Busca reunir en un solo lugar la publicación de actividades, las inscripciones, la vinculación académica, el seguimiento de asistencia, los cursos asíncronos, la gamificación mediante XP, los folios verificables y el reconocimiento de alumnos que participan como expositores.
 
-La plataforma utiliza una estructura jerárquica: un **evento padre** puede agrupar distintas **actividades hijas**, como cursos, talleres y foros. El evento padre tiene su propia inscripción y registro general de participación. Cada actividad hija mantiene su propio ciclo de vida, cupo, responsable, inscripción, asistencia y folio.
+La plataforma utiliza una estructura jerárquica: un **evento padre** puede agrupar distintas **actividades hijas**, como cursos, talleres y foros. El evento padre tiene su propia inscripción y genera un folio verificable de inscripción/participación, sin listas generales de asistencia ni geocerca.
 
 La administración del contenido final permanece centralizada en Super Admin. Los instructores proponen actividades y coordinan sus detalles fuera del CMS mediante correo electrónico. Los expositores pueden postularse a actividades que acepten solicitudes y, una vez aprobados, reciben permisos limitados para apoyar en el registro general de asistencia.
 
@@ -108,7 +108,6 @@ Crear un espacio institucional donde aprender, asistir, proponer, impartir y col
 - Propuestas de actividades por correo electrónico.
 - Inscripción, reservación y control de cupos.
 - Convocatorias y solicitudes de expositores.
-- Registro de asistencia general del evento padre.
 - Asistencia de talleres y foros mediante PIN, geolocalización y checklist.
 - Seguimiento automático del contenido de cursos.
 - XP, penalizaciones y niveles.
@@ -128,6 +127,7 @@ Crear un espacio institucional donde aprender, asistir, proponer, impartir y col
 - Integración automática con Moodle para consultar calificaciones o resultados de evaluaciones externas.
 - Comunicación en tiempo real tipo chat o WebSockets para las notificaciones.
 - Sustitución de Moodle como plataforma de evaluación de los instructores.
+- Subida física y almacenamiento de archivos pesados o imágenes de portada en el servidor (las portadas y recursos de curso se gestionan únicamente mediante enlaces URL).
 
 ---
 
@@ -222,10 +222,9 @@ Tiene el control administrativo del producto.
 Puede:
 
 - Crear, editar, publicar, finalizar y cancelar eventos y actividades.
-- Definir cupos, fechas, horarios, ubicación y geocercas.
+- Definir cupos, fechas, horarios, ubicación informativa del evento padre, ubicaciones/geocercas de actividades presenciales y portadas opcionales por URL.
 - Registrar a los responsables de cada actividad.
 - Acordar por correo con los instructores los XP de actividades independientes.
-- Definir el XP general de un evento padre.
 - Administrar solicitudes y asignaciones de expositores.
 - Consultar y corregir información con permisos administrativos.
 - Consultar folios, movimientos de XP y registros de auditoría.
@@ -239,14 +238,13 @@ Puede:
 
 Es el contenedor principal de un evento institucional, por ejemplo, «Semana de Ingeniería». Agrupa actividades hijas y tiene:
 
-- Título y descripción.
-- Fecha y hora de inicio y finalización.
-- Ubicación general y geocerca propias.
-- Estado del evento.
-- XP global asignado al evento.
+- Título, descripción y portada opcional por URL.
+- Fecha y hora de inicio y finalización (días reales de ejecución).
+- Ubicación general meramente informativa (sin geocerca ni validación GPS).
+- Dificultad informativa (no bloquea inscripción ni se hereda a actividades hijas).
+- Estado del evento (`Borrador`, `Reclutando`, `Publicado`, `Finalizado`, `Cancelado`).
 - Responsable(s) administrativos.
-- Inscripciones generales y folios de evento.
-- Registro general de participación.
+- Inscripciones generales y folios verificables de evento padre (sin XP global ni listas de asistencia general).
 
 La ubicación del evento padre no se hereda automáticamente a sus actividades hijas.
 
@@ -258,7 +256,8 @@ Es una actividad individual dentro de un evento padre o independiente. Los tipos
 - Taller.
 - Foro.
 
-Las actividades hijas tienen datos propios: responsable(s), fechas, cupo, ubicación, geocerca cuando aplique, contenido, estado, inscripciones, asistencia y folios.
+Las actividades hijas tienen datos propios: responsable(s), fechas, cupo, ubicación, geocerca cuando aplique, portada opcional por URL, XP individual, dificultad propia, contenido, estado, inscripciones, asistencia y folios.
+
 
 > Los tipos oficiales de actividad en Comunidad UNIX ITC son tres: **Curso**, **Taller** y **Foro**. La denominación `Exposición` corresponde únicamente a un nombre histórico anterior de **Foro** y no representa un tipo independiente ni reglas distintas.
 
@@ -340,15 +339,15 @@ Cada inscripción debe conservar la vinculación académica que el alumno tenía
 **FR-016 — Participación por cuenta propia**  
 Cuando el alumno no tenga una vinculación aplicable, podrá indicar que participa por cuenta propia. El sistema no debe obligarlo a seleccionar un profesor que no corresponde a su situación.
 
-**FR-017 — Actividad organizada por otro instructor**  
-Cuando el instructor académico del alumno no sea responsable de la actividad, se conservarán ambos conceptos: el instructor académico del alumno y el responsable/invitador de la actividad. La interacción exacta de la interfaz se documentará en diseño UX; no se modificará el vínculo académico.
+**FR-017 — Separación entre «Mis clases» y el control de listas de una actividad**  
+El vínculo vigente en «Mis clases» corresponde al instructor principal del alumno (`Profesor A`) para consultar su historial y progreso general, y **nunca se reemplaza** al inscribirse a una actividad. Las listas específicas dentro de cada actividad corresponden a los instructores responsables de esa actividad: si `Profesor A` es responsable, el alumno queda asignado automáticamente a su lista específica; si no lo es, el alumno selecciona únicamente para el control de lista de esa actividad el horario de un instructor responsable con quien lleve clase o elige **«Participo por cuenta propia»** (lista general), sin modificar su vínculo en «Mis clases».
 
 **Estado de producción reportado:** «Mis clases» y la vinculación alumno–instructor–clase/horario ya se encuentran en producción, según confirmación del responsable. El perfil detallado del alumno desde el panel del instructor todavía no se considera implementado.
 
 ## 6.3 Administración de eventos padre
 
 **FR-020 — Crear evento padre**  
-Super Admin podrá registrar título, descripción, fecha de inicio y fin, ubicación informativa, y estado inicial del evento.
+Super Admin podrá registrar título, descripción, portada opcional por URL (sin subida física de archivos), fecha de inicio y fin, ubicación informativa, dificultad informativa y estado inicial del evento.
 
 **FR-021 — Ubicación informativa del Evento Padre**  
 El Evento Padre registra su ubicación únicamente con carácter **informativo** (sede o descripción), sin geocerca ni validación GPS.
@@ -428,7 +427,7 @@ Si el Evento Padre ya pasó a estado `Publicado` mientras un Taller o Foro hijo 
 ## 6.5 Administración de actividades hijas
 
 **FR-040 — Crear actividad**  
-Super Admin podrá crear una actividad dentro de un evento padre o como actividad independiente, registrando tipo, título, descripción, fechas, cupo, ubicación, responsable(s), contenido y reglas de asistencia correspondientes.
+Super Admin podrá crear una actividad dentro de un evento padre o como actividad independiente, registrando tipo, título, descripción, portada opcional por URL (sin subida física de archivos), fechas, cupo, ubicación/geocerca (en presenciales), responsable(s) con respaldo, XP individual, dificultad, contenido y reglas de asistencia correspondientes.
 
 **FR-041 — Responsable titular**  
 Toda actividad deberá tener al menos una persona responsable registrada. La estructura definitiva permitirá representar uno o más responsables, conforme a la regla de producto.
@@ -464,13 +463,13 @@ El alumno podrá reservar su lugar en el evento padre. La plataforma generará u
 Cuando llegue la fecha y hora de inicio configuradas, el estado del alumno dentro del evento padre cambiará automáticamente a `Participando`.
 
 **FR-052 — Alcance del estado Participando**  
-`Participando` indica que la inscripción del miembro se encuentra dentro del periodo activo del evento. No acredita por sí solo que el alumno haya estado físicamente presente ni sustituye el registro de asistencia general.
+`Participando` indica que la inscripción del miembro se encuentra dentro del periodo activo del evento padre. No acredita asistencia presencial en las actividades hijas.
 
-**FR-053 — Registro general de participación**  
-El evento padre contará con un registro general para consultar cuántos miembros están inscritos y quiénes cuentan con asistencia general confirmada. No tendrá listas específicas por instructor y horario como las actividades hijas.
+**FR-053 — Conteo general sin listas de asistencia en el Evento Padre**  
+El evento padre **no cuenta con listas de asistencia general ni validación por geolocalización**; únicamente mantiene el conteo de miembros inscritos/participando y emite el folio verificable de inscripción al evento padre para mostrarlo al instructor cuando se requiera comprobar participación.
 
-**FR-054 — Confirmación manual excepcional**  
-El evento padre no cuenta con listas de asistencia general. Al inscribirse al evento padre, el alumno obtiene su folio de inscripción/participación del evento padre, el cual sirve como comprobante que puede mostrar directamente al instructor cuando éste desee verificar si el alumno está inscrito o participando.
+**FR-054 — Inscripción automática al Evento Padre al reservar una actividad hija**  
+Cuando un miembro reserve directamente una actividad hija cuyo Evento Padre se encuentre en estado `Publicado` y aún no esté inscrito al Evento Padre, el sistema lo inscribirá automáticamente al Evento Padre en la misma operación, generando tanto el folio del evento padre como el de la actividad hija. Si el alumno cancela posteriormente esa actividad hija antes de su inicio, su inscripción al Evento Padre permanecerá activa.
 
 **FR-055 — No duplicar XP por el evento padre**  
 La participación efectiva, asistencia y obtención de XP se gestionan en cada actividad hija en la que el alumno decida inscribirse.
@@ -505,11 +504,15 @@ Los usuarios con rol Instructor o Externo evaden los filtros de turno y el bloqu
 
 ## 6.8 Vinculación histórica durante la inscripción
 
-**FR-070 — Capturar contexto académico**  
-Al reservar una actividad, el sistema conservará una fotografía o referencia histórica del vínculo vigente del alumno: instructor académico, materia y horario.
+**FR-070 — Asignación a lista específica o general al reservar una actividad**  
+Al reservar una actividad presencial, la asignación de lista sigue cuatro reglas exactas sin modificar el vínculo vigente en «Mis clases»:
+1. **Vínculo coincidente:** Si el instructor vinculado del alumno en «Mis clases» (`Profesor A`) es responsable de la actividad, el alumno queda asignado **en automático** a la lista específica de `Profesor A` guardando la fotografía histórica de su materia y horario (sin mostrar modal).
+2. **Vínculo no coincidente o alumno sin vínculo en «Mis clases»:** Si `Profesor A` no es responsable de la actividad (o el alumno no tiene vínculo en «Mis clases») y los instructores responsables tienen clases registradas, se mostrará un modal únicamente para el control de lista de esa actividad permitiendo elegir un bloque `[Materia - Horario - Profe Responsable]` o **«Participo por cuenta propia»** (lista general), sin crear ni alterar el vínculo en «Mis clases». El modal incluirá la indicación obligatoria: *"Selecciona un horario solo si llevas clase con este instructor; si no, elige «Participo por cuenta propia»."*
+3. **Responsables sin clases registradas:** Si ninguno de los instructores responsables de la actividad tiene clases registradas en «Mis clases», se omitirá el modal y el alumno quedará asignado directamente a la **lista general** (`Participo por cuenta propia`).
+4. **Fotografía histórica inmutable:** En todos los casos se guarda la fotografía histórica del horario/instructor asignado a la actividad (o la marca de participación por cuenta propia), de modo que cambios futuros de semestre no alteren listas ni folios históricos.
 
-**FR-071 — Responsable/invitador separado**  
-Cuando el responsable de la actividad sea distinto del instructor académico del alumno, el registro conservará ambas relaciones sin sustituir una por otra.
+**FR-071 — Responsable e instructor académico separados**  
+Cuando la actividad sea organizada por instructores distintos al vínculo principal de «Mis clases», el seguimiento del historial general del alumno se mantiene intacto en «Mis clases» para su `Profesor A`, mientras el control operativo de la lista de la actividad pertenece al instructor responsable seleccionado o a la lista general.
 
 **FR-072 — Vistas filtradas**  
 Las listas por instructor, clase y horario se construirán como vistas filtradas sobre las mismas inscripciones/asistencias. No se crearán registros duplicados para alimentar cada lista.
@@ -537,8 +540,12 @@ La validación se habilita exactamente en la fecha y hora de inicio de la activi
 **FR-083 — Ventana de validación automática**  
 El alumno tendrá 15 minutos desde la hora programada de inicio para completar la validación automática. Después de ese plazo, la validación automática se cierra y los casos pendientes deberán resolverse con el instructor autorizado.
 
-**FR-084 — Geolocalización**  
-El alumno tendrá hasta tres intentos para completar la validación geográfica. Si falla después de esos intentos, no se le penaliza automáticamente por el fallo técnico; el caso pasa a revisión manual.
+**FR-084 — Secuencia de validación automática (PIN → GPS) e intentos**  
+Dentro de la ventana de 15 minutos calculada exclusivamente con la hora del servidor (`America/Cancun`), la validación automática sigue dos pasos con contadores independientes:
+1. Primero el alumno ingresa y valida el **PIN** (máximo **3 intentos**).
+2. Al aprobarse el PIN, la aplicación dispara automáticamente el **1.er intento de geolocalización** contra la geocerca propia de la actividad. Si falla por ubicación fuera de rango, el alumno dispone de hasta **2 reintentos manuales** (botón *«Volver a validar ubicación»*), sumando **3 intentos de geolocalización en total**.
+3. Si el usuario aún no otorga permiso de ubicación o tiene el GPS desactivado en su dispositivo, la aplicación solicitará activarlo **sin descontar intentos en el servidor** hasta que se envíen coordenadas reales.
+4. Si se agotan los intentos de PIN o GPS, o vence la ventana de 15 minutos, no se penaliza automáticamente por el fallo técnico y el registro pasa a revisión manual dentro de las +24 horas.
 
 **FR-085 — Validación satisfactoria**  
 Cuando el PIN y la geolocalización sean correctos, la asistencia queda confirmada automáticamente.
@@ -561,8 +568,8 @@ Cada instructor responsable corrige las asistencias de los alumnos vinculados a 
 **FR-091 — Lista general para incidencias**  
 Los instructores responsables pueden resolver los casos que estén en la lista general según la autorización definida para la actividad.
 
-**FR-092 — Permiso del expositor**  
-El expositor puede apoyar únicamente en la lista general. No puede corregir listas específicas de instructores ni acceder a ellas.
+**FR-092 — Permiso y datos mínimos del expositor**  
+El expositor aprobado puede consultar el PIN de la actividad y apoyar exclusivamente en la **lista general**. No puede consultar ni corregir listas específicas de instructores. En la lista general, el sistema le entregará únicamente los datos mínimos estrictamente necesarios: **nombre completo, número de control y estado de asistencia**.
 
 **FR-093 — Varias clases/horarios**  
 Si un instructor tiene más de una clase u horario, cada lista específica se distingue por su clase y horario. Además, puede existir una lista general para los casos no asignados a una lista específica.
@@ -573,16 +580,13 @@ La posibilidad de visualizar una lista y la autorización para modificar una asi
 **FR-095 — Independencia del plazo de +24 horas frente al cierre del Evento Padre:**  
 Aunque el Evento Padre y el Taller o Foro hijo hayan pasado a estado `Finalizado`, el instructor autorizado **conserva completas las 24 horas posteriores a la `fecha_fin` programada de esa actividad** para confirmar o retirar asistencias ante excepciones, quedando dicha corrección bajo su responsabilidad y con registro auditable (autor, fecha, método y motivo).
 
-
-> **Límite de intentos en validación automática (PIN y GPS):** Durante la ventana automática de 15 minutos desde la hora exacta de inicio, el alumno dispone de un máximo de **3 intentos de PIN** y **3 intentos de geolocalización**. Si agota cualquiera de los dos límites o falla la validación automática, el check-in automático se bloquea y su registro queda pendiente de corrección manual por un instructor autorizado dentro del plazo de 24 horas posteriores al cierre programado.
-
 ## 6.10 Cursos asíncronos
 
-**FR-100 — Estructura del curso**  
-Un curso puede organizarse en bloques. Cada bloque contiene temas y subtemas, que pueden incorporar texto, imágenes, videos y enlaces a recursos externos.
+**FR-100 — Estructura modular del curso**  
+Un curso se organiza en múltiples módulos (secciones) con título, orden y barra de progreso individual, compuestos por bloques opcionales configurados desde el constructor del Super Admin (`FR-109.1`).
 
-**FR-101 — Recursos de contenido**  
-La plataforma mostrará los recursos por medio de enlaces o componentes integrados. Los detalles finales de contenido externo, incluidos Google Docs, se concretarán durante el diseño de tickets.
+**FR-101 — Recursos de contenido por enlace**  
+La plataforma referencia todos los recursos multimedia y documentales mediante enlaces embebibles (`YouTube` para videos y `Google Drive /preview` para documentos e imágenes) o enlaces externos, sin almacenar archivos pesados en el servidor (`FR-109.2`).
 
 **FR-102 — Lectura de texto e imágenes**  
 Para los contenidos de lectura, el sistema registrará que el alumno recorrió el contenido hasta el final. Este registro indica que llegó al final de la sección; no debe interpretarse como prueba de comprensión.
@@ -608,28 +612,28 @@ Si un curso perteneciente a un evento padre permanece en estado Cursando al fina
 **FR-109 — No cancelar el avance del alumno**  
 El alumno no tendrá una acción ordinaria para cancelar un curso como si fuera una actividad presencial. Si deja de avanzar, su registro permanece en el estado que corresponda, por ejemplo `Cursando`.
 
-**FR-119-1 — Estructura modular y constructor por bloques (Super Admin):**   
+**FR-119.1 — Estructura modular y constructor por bloques (Super Admin):**   
 Al editar una actividad de tipo `Curso`, el Super Admin accede a un constructor organizado en múltiples **módulos (secciones)** configurables con título y orden propio.
 - Dentro de cada módulo puede agregar elementos de forma flexible mediante la acción **`+ Agregar elemento`**, sin obligación de utilizar todos los tipos (por ejemplo, un módulo puede contener únicamente título, párrafo e imagen). Los tipos de bloque soportados son:
     1. **Título / Subtítulo**. 
     2. **Párrafo**. 
     3. **Listas**
-    3. **Imagen** *(por enlace público embebible o visor `/preview` de Google Drive)*
-    4. **Video** *(únicamente enlace de YouTube)*
-    5. **Documento** *(PDF, Word `.docx` o Google Docs vía visor `/preview` de Google Drive)*
-    6. **Enlace externo** *(por ejemplo, evaluaciones en Moodle u otros sitios externos)*
+    4. **Imagen** *(por enlace público embebible o visor `/preview` de Google Drive)*
+    5. **Video** *(únicamente enlace de YouTube)*
+    6. **Documento** *(PDF, Word `.docx` o Google Docs vía visor `/preview` de Google Drive)*
+    7. **Enlace externo** *(por ejemplo, evaluaciones en Moodle u otros sitios externos)*
   - Al ingresar un enlace, el sistema valida las reglas del tipo elegido, normaliza la URL (ID de YouTube o formato `/preview` de Google Drive) y despliega una **vista previa embebida en vivo** dentro del editor para comprobar antes de guardar que el recurso sea accesible.
 
-**FR-109-2 — Política oficial de plataformas y gestión de enlaces (cero carga de archivos pesados):**   
+**FR-109.2 — Política oficial de plataformas y gestión de enlaces (cero carga de archivos pesados):**   
 La plataforma no almacena archivos binarios de video ni documentos pesados en el servidor; todo recurso multimedia o documental se referencia por enlace.
   - **Videos:** se acepta **únicamente YouTube** (en modalidad *Público* o *No listado*). No se admite Google Drive para video debido a limitaciones de cuota y de medición de reproducción.
   - **Documentos e imágenes embebidas:** se admite **Google Drive mediante el visor `/preview`** (PDF, Word `.docx`, Google Docs e imágenes), así como enlaces directos públicos para imágenes.
   - **Responsabilidad operativa:** en el acuerdo por correo electrónico con cada instructor, la administración deberá indicar explícitamente los requisitos de acceso público del enlace (YouTube público/no listado y Google Drive configurado como *«Cualquier persona con el enlace puede ver»*).
 
-**FR-119-3 — Visualización integrada y barra de progreso por módulo (vista del miembro):**  
+**FR-119.3 — Visualización integrada y barra de progreso por módulo (vista del miembro):**  
 Cada módulo muestra su propia **barra de progreso individual** y renderiza los recursos dentro de la misma interfaz mediante contenedores embebidos equivalentes según plataforma (`iframe`/`HtmlElementView` en Web y `WebView` en móvil), acompañados de un botón discreto de respaldo *«Abrir en nueva pestaña»*.
   - El progreso del módulo se calcula sobre sus elementos obligatorios bajo las siguientes reglas:
-    1. **Texto, imágenes y documentos (`/preview`):** se marcan completados al llegar al final del **scroll** del módulo o al abrir el recurso. Si el contenido del módulo es breve y cabe completo en pantalla sin barra de desplazamiento, se marca completado automáticamente tras unos segundos de lectura (3 a 5 segundos) o al presionar *«Siguiente módulo»*.
+    1. **Texto, listas, imágenes y documentos (/preview):** se marcan completados al llegar al final del **scroll** del módulo o al abrir el recurso. Si el contenido del módulo es breve y cabe completo en pantalla sin barra de desplazamiento, se marca completado automáticamente tras unos segundos de lectura (3 a 5 segundos) o al presionar *«Siguiente módulo»*.
     2. **Videos de YouTube:** llegar al final del scroll no basta si el módulo contiene un video obligatorio; el bloque requiere al menos **70 % de reproducción** para marcarse como completado.
     3. **Enlaces externos (ej. Moodle):** requieren que el usuario haga clic para abrir el enlace (registrando la apertura sin verificar calificaciones externas).
   - Cuando todos los módulos obligatorios alcanzan el **100 %**, el curso cambia automáticamente a estado **`terminado`** y acredita el XP individual correspondiente (para el rol `Alumno`).
@@ -662,8 +666,10 @@ Si una actividad hija es cancelada, no otorga XP, invalida sus folios asociados 
 **FR-115 — Cursos incompletos**
 Un curso hijo que permanezca en estado `Cursando` al finalizar el evento padre no se considera completado y no acredita los XP individuales configurados para esa actividad. El alumno recibe la penalización de -195 XP, conforme a FR-108.
 
-**FR-116 — Momento de acreditación**  
-Los XP se acreditan individualmente cuando cada actividad termina y se cumplen sus criterios de finalización. La acreditación de una actividad hija no depende de que concluyan las demás actividades ni del cierre global del evento padre. El cierre del evento padre determina, cuando corresponda, la evaluación de los cursos hijos que permanezcan en estado `Cursando`.
+**FR-116 — Momento de acreditación y penalización**  
+Los XP se acreditan individualmente por actividad sin depender del cierre del evento padre:
+- **Talleres y Foros presenciales:** tanto la acreditación de `+puntos_xp` (asistencias confirmadas) como la penalización de `-195 XP` (inasistencias no canceladas de alumnos, con su notificación correspondiente) se ejecutan mediante un proceso idempotente al **cierre definitivo de las +24 horas** posteriores a la `fecha_fin` programada, una vez congelada la lista de correcciones.
+- **Cursos asíncronos:** el XP individual se acredita al completarse automáticamente todos los elementos obligatorios; el cierre del evento padre evalúa únicamente los cursos hijos que permanezcan en estado `Cursando`.
 
 **FR-117 — Historial de movimientos**  
 Cada otorgamiento, penalización, ajuste o reversión se registra como movimiento independiente. El saldo no debe ser la única fuente de verdad. El historial debe ser auditable e idempotente para evitar aplicar dos veces el mismo movimiento.
@@ -695,7 +701,7 @@ Una actividad cancelada no genera penalización por inasistencia a sus inscritos
 Los cursos independientes no reciben la penalización por inasistencia general.
 
 **FR-127 — Curso hijo incompleto**  
-En el caso especial de un curso dentro de un evento padre que termina con el alumno todavía en `Cursando`, se aplica -195 XP además de no acreditar la proporción de XP de la actividad. Esta doble consecuencia está confirmada por el responsable del producto.
+En el caso especial de un curso dentro de un evento padre que termina con el alumno todavía en `Cursando`, se aplica -195 XP además de no acreditar el XP individual de ese curso. Esta doble consecuencia está confirmada por el responsable del producto.
 
 **FR-128 — XP negativa**  
 El historial debe soportar movimientos negativos y saldos por debajo de cero si las reglas de XP así lo producen.
@@ -705,12 +711,14 @@ El historial debe soportar movimientos negativos y saldos por debajo de cero si 
 **FR-130 — Folio de actividad**  
 Al reservar una actividad hija, el sistema genera un folio único y estable. El formato confirmado es:
 
-Folio de actividad (reservación / participación):** `UNIX-{NUM_CONTROL}-{ID_EVENTO}-{ID_ACTIVIDAD}-{AAA}` *(donde `{AAA}` son 3 letras aleatorias; se mantiene estable ante correcciones de asistencia).*
+- **Folio de actividad (reservación / participación):** `UNIX-{NUM_CONTROL}-{ID_EVENTO}-{ID_ACTIVIDAD}-{AAA}` *(donde `{AAA}` son 3 letras aleatorias; se mantiene estable ante correcciones de asistencia).*
 
 **FR-131 — Folio de evento padre**  
 La inscripción al evento padre también genera un folio que acredita que el miembro está inscrito. El formato específico del folio padre deberá distinguirse del folio de actividad en el diseño técnico.
 
-`UNIX-EV-{NUM_CONTROL}-{ID_EVENTO}-{5DIG}` *(donde `{5DIG}` son 5 dígitos aleatorios).*
+- **Regla técnica de segmentos de folio:**  
+Para garantizar unicidad escalable a largo plazo sin borrado histórico, los segmentos `{ID_EVENTO}` y `{ID_ACTIVIDAD}` corresponden a los **primeros 8 caracteres hexadecimales en mayúsculas** del UUID respectivo (sin guiones). Cuando una actividad sea **independiente** (sin Evento Padre), el segmento `{ID_EVENTO}` toma el valor fijo **`IND`** (ejemplo: `UNIX-21530001-IND-9F8E7D6C-KQP`). La unicidad se refuerza con restricción `UNIQUE` en base de datos y reintento automático del sufijo aleatorio (`{AAA}` o `{5DIG}`) ante colisión extrema.
+
 
 **FR-132 — Estabilidad**  
 El folio no cambia cuando cambia el estado de asistencia. Se conserva el mismo código y se actualiza el estado asociado.
@@ -740,7 +748,7 @@ Comunidad UNIX llega hasta generar y verificar el folio. La revisión, el sello 
   - Cuentan únicamente **Foros** y **Talleres** en estado **Finalizado** (no cancelados) en los que el alumno haya sido expositor aprobado y haya impartido/participado efectivamente en la sesión. Los **Cursos** no cuentan.
   - Si participan varios alumnos expositores en la misma actividad (hasta el límite de 10), se acredita **+1 exposición válida a cada alumno expositor** que efectivamente la impartió.
 
-**Pendiente:** definir si cuentan únicamente exposiciones finalizadas y aprobadas, cómo se cuentan varias exposiciones de una misma actividad y el formato definitivo del folio de logro. **Folio de logro por 5 exposiciones impartidas:** `UNIX-EXP5-{NUM_CONTROL}-{5DIG}` *(donde `{5DIG}` son 5 dígitos aleatorios; emisión única al cumplir el criterio).*
+**Formato del folio de logro por 5 exposiciones impartidas:** `UNIX-EXP5-{NUM_CONTROL}-{5DIG}` *(donde `{5DIG}` son 5 dígitos aleatorios; emisión única al cumplir el criterio).*
 
 ## 6.13 Notificaciones
 
@@ -762,7 +770,7 @@ Como mínimo:
 Cada notificación deberá incluir destinatario, tipo, título, mensaje, estado de lectura y fecha de creación. Cuando corresponda, se asociará con una actividad hija o con un evento padre.
 
 **FR-143 — Recordatorios programados**  
-Los recordatorios deben generarse antes del inicio correspondiente mediante un proceso programado. El tiempo de anticipación exacto queda pendiente de definición.
+Los recordatorios deben generarse antes del inicio correspondiente mediante un proceso programado. 
 - **Anticipación de recordatorios programados (`FR-143`):** El proceso programado generará recordatorios internos con **24 horas de anticipación** para **Eventos Padre** y **1 hora de anticipación** para **Talleres y Foros**.
 - **Control anti-duplicados:** La tabla `notificaciones` y el proceso programado implementarán una **clave única anti-duplicados** (por destinatario, tipo de recordatorio y evento/actividad) para evitar avisos repetidos ante reintentos o re-ejecuciones.
 
@@ -788,7 +796,7 @@ Para determinar el nivel del alumno se considera su saldo de XP. Para establecer
 
 La clasificación se determina automáticamente, sin selección manual.
 
-**Saldos negativos:** Cuando el saldo de XP de un alumno sea negativo (`< 0`), el valor numérico debe mostrarse visualmente en color rojo. La etiqueta de nivel que se mostrará cuando exista un saldo negativo queda pendiente de definición en `PD-020`.
+**Saldos negativos:** Cuando el saldo de XP de un alumno sea negativo (`< 0`), el valor numérico debe mostrarse visualmente en color rojo. Su nivel operativo permanece en Básico (estado de recuperación con los mismos permisos de nivel Básico).
 
 ## 6.15 Externos e integración a la comunidad
 
@@ -886,7 +894,6 @@ Los nombres exactos deben normalizarse con el Backend, pero el comportamiento fu
 |---|---|---|
 | Evento padre | `Reservado` | El miembro apartó su lugar. |
 | Evento padre | `Participando` | Llegó la fecha/hora del evento y la inscripción está activa. No demuestra por sí solo asistencia física. |
-| Evento padre | Asistencia general confirmada | La geolocalización o la confirmación manual autorizada acredita su presencia. |
 | Curso | `Reservado` | El alumno apartó su lugar o acceso. |
 | Curso | `Inscrito` | El acceso está activo. |
 | Curso | `Cursando` | El alumno inició el contenido y todavía no termina todos los elementos obligatorios. |
@@ -904,14 +911,14 @@ Los nombres exactos deben normalizarse con el Backend, pero el comportamiento fu
 - La validación automática de talleres y foros se habilita al inicio y cierra a los 15 minutos.
 - El checklist manual permanece disponible para los instructores hasta 24 horas después de la finalización programada.
 - La asistencia confirmada puede ser corregida por el instructor autorizado, dejando auditoría.
-- Una actividad cancelada deja de contar para el XP global del evento padre y no genera penalización.
+- Una actividad cancelada no otorga XP, invalida sus folios asociados y no genera penalización
 - Si el evento padre finaliza y un alumno continúa `Cursando` en un curso hijo, esa actividad no cuenta como completada para su XP y se aplica la penalización confirmada.
 
 ## 7.5 Propagación de estados
 
 La regla de publicación parcial está confirmada: el evento padre puede publicarse con hijas todavía en borrador y cada hija conserva su estado.
 
-La regla completa de propagación al finalizar el evento padre todavía debe especificar qué sucede con cada tipo de actividad hija, especialmente cuando una actividad hija ya finalizó o cuando un curso mantiene alumnos `Cursando`. No debe implementarse una propagación masiva que borre o sobrescriba registros históricos.
+Al finalizar un Evento Padre se aplica cierre selectivo previa confirmación explícita del Super Admin cuando existan actividades vigentes (``FR-029.1``), respetando el historial de actividades ya finalizadas, canceladas o en borrador y preservando la ventana de +24 horas en Talleres y Foros (``FR-095``).
 
 ---
 
@@ -932,7 +939,7 @@ La regla completa de propagación al finalizar el evento padre todavía debe esp
 | RN-011 | Una reservación no acredita asistencia. |
 | RN-012 | El PIN de taller/foro no es visible para el alumno dentro de su aplicación. |
 | RN-013 | La validación automática de taller/foro se habilita a la hora de inicio y dura 15 minutos. |
-| RN-014 | El alumno dispone de tres intentos de geolocalización. |
+| RN-014 | El alumno dispone de 3 intentos de PIN y, tras aprobarlo, 3 intentos totales de geolocalización (1 automático + 2 manuales), sin descontar intento si el dispositivo no tiene permiso/GPS activo. |
 | RN-015 | El instructor puede resolver y corregir incidencias hasta 24 horas después del fin programado. |
 | RN-016 | La corrección manual debe conservar autor, fecha, método y motivo cuando aplique. |
 | RN-017 | Los instructores corrigen únicamente las listas específicas de alumnos bajo su responsabilidad. |
@@ -941,11 +948,11 @@ La regla completa de propagación al finalizar el evento padre todavía debe esp
 | RN-020 | Un video de YouTube requiere al menos 70 % de reproducción para contar como completado. |
 | RN-021 | Los enlaces externos se marcan como visitados; no se verifica su resultado académico. |
 | RN-022 | Las actividades hijas de un evento padre tienen XP propia. |
-| RN-023 | Una actividad cancelada se excluye del denominador de XP del evento padre. |
+| RN-023 | Una actividad cancelada no otorga XP, invalida sus folios y no genera penalización a sus inscritos. |
 | RN-024 | El evento padre no tiene XP global; las actividades hijas otorgan una recompensa de XP ya establecidos. |
 | RN-025 | La penalización por inasistencia del alumno es de 195 XP, una vez por alumno y actividad cuando corresponda. |
 | RN-026 | Los cursos independientes no reciben penalización de inasistencia. |
-| RN-027 | Un curso hijo en `Cursando` al terminar el evento padre no recibe su proporción de XP y sí genera -195 XP para el alumno. |
+| RN-027 | Un curso hijo en `Cursando` al terminar el evento padre no recibe su XP individual y sí genera -195 XP para el alumno. |
 | RN-028 | Cancelar un evento o actividad no penaliza al alumno por no asistir a algo que fue cancelado. |
 | RN-029 | Los folios son estables: sus códigos no cambian al actualizar el estado de asistencia. |
 | RN-030 | La corrección de asistencia modifica el estado del mismo folio y conserva auditoría. |
@@ -955,20 +962,24 @@ La regla completa de propagación al finalizar el evento padre todavía debe esp
 | RN-034 | Los instructores no tienen CMS para editar el contenido final de las actividades. |
 | RN-035 | **Cupo máximo y cierre automático de solicitudes**: Cada **Foro** o **Taller** admite un máximo de **10 expositores aprobados** (los **Cursos** no tienen expositores). Al aprobarse el expositor número 10, todas las solicitudes pendientes restantes (#11 en adelante) se **rechazan automáticamente** y se notifica a los postulantes. De igual forma, al cambiar la actividad al estado ``Publicado``, cualquier solicitud pendiente se **rechaza automáticamente** con notificación. |
 | RN-036 | **Permanencia en ``Reclutando``**: Aprobar expositores (incluso al alcanzar el máximo de 10) **no devuelve automáticamente** la actividad al estado ``Borrador``. El estado ``Reclutando`` funciona visualmente como un borrador privado visible para los expositores aceptados mientras se prepara la actividad. |
-| RN-037| No re-postulación y corrección de error humano:** Un alumno cuya solicitud de expositor haya sido rechazada **no podrá volver a postularse** a la misma actividad. Si el rechazo ocurrió por error humano del revisor, un instructor autorizado o Super Admin podrá **agregarlo/asignarlo manualmente** con sus permisos de gestión (respetando el tope de 10 y dejando registro auditable). |
+| RN-037| **No re-postulación y corrección de error humano:** Un alumno cuya solicitud de expositor haya sido rechazada **no podrá volver a postularse** a la misma actividad. Si el rechazo ocurrió por error humano del revisor, un instructor autorizado o Super Admin podrá **agregarlo/asignarlo manualmente** con sus permisos de gestión (respetando el tope de 10 y dejando registro auditable). |
 | RN-038 | **Búsqueda e invitación directa de expositores**: Super Admin e instructores autorizados podrán buscar alumnos y externos registrados para invitarlos a una actividad en estado ``Reclutando``. Si un ``Instructor`` desea impartir un tema puede agregarse como responsable adicional; si participa como asistente sin ser responsable, puede decidir exponer sin requerir privilegios de expositor. |
 | RN-039 | **Contingencia ante recursos rotos o inaccesibles:**.  Ningún alumno debe quedar bloqueado ni recibir penalizaciones (especialmente los `-195 XP` en cursos hijos al cierre del Evento Padre) por un enlace externo eliminado, privado o roto. **Videos de YouTube:** si el reproductor oficial reporta un error real del video (códigos `100` eliminado/privado, `101`/`150` inserción bloqueada por el propietario o `2` enlace inválido) o no logra cargar tras un tiempo límite razonable, el sistema **omite automáticamente la regla del 70 %** para ese bloque, permite completar el módulo y guarda una **marca silenciosa de recurso roto** para alertar al Super Admin. **Documentos e imágenes (`/preview`):** al completarse por scroll o apertura del enlace, un fallo de carga o permisos de Google Drive no impide avanzar; adicionalmente se ofrecerá al usuario una opción discreta de *«Reportar enlace roto»* para aviso administrativo. |
 | RN-040 | **Estabilidad del progreso ante ediciones posteriores:**. Cada módulo y cada bloque dentro del temario del curso debe conservar un **identificador único e inmutable** para que correcciones de texto o reordenamientos no invaliden el avance registrado por los alumnos.. Si un curso ya publicado recibe modificaciones o nuevos bloques, los alumnos que ya se encontraban en estado **`terminado`** conservan su estado y su XP acreditado sin regresión; los cambios aplican únicamente a nuevos inscritos o alumnos aún en estado **`cursando`**. |
+| RN-041 | **Auto-inscripción al Evento Padre:** Reservar una actividad hija cuyo Evento Padre está en `Publicado` inscribe automáticamente al miembro en el Evento Padre si aún no estaba inscrito; cancelar después la actividad hija mantiene activa la inscripción al padre. |
+| RN-042 | **Control de listas sin alterar «Mis clases»:** Si el instructor vinculado en «Mis clases» no es responsable de la actividad, el alumno elige en un modal el horario de un responsable con quien lleve clase o «Participo por cuenta propia» (lista general), sin modificar su vínculo principal en «Mis clases». |
+| RN-043 | **Disparador único al cierre de +24 h:** En Talleres y Foros, la acreditación de `+puntos_xp` y la penalización `-195 XP` (con notificación) se ejecutan de forma idempotente al congelarse la lista tras vencer las +24 h posteriores a `fecha_fin`. |
+| RN-044 | **Portadas opcionales solo por URL:** Eventos Padre y Actividades admiten una portada opcional únicamente por enlace URL; no existe subida física ni almacenamiento de archivos de imagen en el servidor. |
+
 ---
 
 # 9. Ubicaciones y geocercas
 
 ## 9.1 Reglas generales
 
-- El evento padre tiene ubicación unicamentre informativas.
+- El evento padre tiene ubicación únicamente informativa (sin geocerca ni validación GPS).
 - Cada actividad hija puede tener ubicación y geocerca distintas.
 - Una actividad no hereda la geocerca del evento padre.
-- La geocerca general del evento padre inicia con 150 m.
 - Las geocercas específicas pueden partir del catálogo de sedes oficiales ITC y ajustarse por actividad.
 - Una falla de GPS no debe interpretarse automáticamente como inasistencia si el alumno todavía puede ser validado por el instructor mediante el procedimiento manual.
 
@@ -988,7 +999,7 @@ Los siguientes valores corresponden al catálogo de ubicaciones que se informó 
 | Edificio R | 21.13875 | -86.836089 | 12 m |
 | Vinculación / Benito Juárez | 21.138737 | -86.834780 | 10 m |
 
-**Importante:** los radios específicos de las sedes no sustituyen la regla general de 150 m del evento padre. El responsable del producto podrá modificar el radio tras pruebas reales.
+**Importante:** estos radios iniciales corresponden a sedes para actividades presenciales (Talleres y Foros) y podrán ajustarse por actividad tras pruebas reales.
 
 ---
 
@@ -1044,11 +1055,11 @@ Este apartado describe conceptos que el producto necesita representar. No es un 
 | Clase / Horario | Materia, horario e instructor. |
 | Vínculo académico | Relación vigente entre alumno y clase/horario. |
 | Historial de vínculo | Fotografía de la relación académica usada en una inscripción. |
-| Evento padre | Contenedor, fechas, ubicación, estado y XP global. |
-| Actividad hija | Curso, taller, foro u otro tipo aprobado; responsable(s), fechas, ubicación y contenido. |
+| Evento padre | Contenedor, fechas reales de ejecución, ubicación informativa, dificultad informativa, portada opcional por URL y estado. |
+| Actividad hija | Curso, taller o foro; responsable(s), fechas, ubicación/geocerca, portada opcional por URL, XP individual, dificultad propia y contenido. |
 | Inscripción al evento | Reserva general del miembro en un evento padre. |
 | Inscripción a actividad | Reserva del miembro en una actividad hija. |
-| Asistencia / participación | Evidencia de validación automática o manual. |
+| Asistencia / participación | Evidencia de validación automática (contadores independientes de PIN/GPS), fotografía histórica del horario/lista asignada o marca de cuenta propia, corrección manual auditada y cierre idempotente tras +24 h. |
 | Solicitud de expositor | Postulación a una actividad y su resolución. |
 | Asignación de expositor | Privilegio temporal para una o más personas en una actividad. |
 | Folio | Código estable que identifica una inscripción o logro verificable. |
@@ -1099,7 +1110,7 @@ Los siguientes escenarios sirven como referencia funcional para QA y desarrollo.
 - Dado que un subtema contiene un video, no se marca como completado hasta registrar al menos el 70 % de reproducción.
 - Dado que el alumno abre un enlace de evaluación externa, se registra la visita, pero no una calificación.
 - Dado que todos los elementos obligatorios están completos, el curso se marca automáticamente como finalizado.
-- Dado que un curso hijo sigue en `Cursando` cuando finaliza el evento padre, no obtiene su parte proporcional de XP y se registra la penalización confirmada.
+- Dado que un curso hijo sigue en `Cursando` cuando finaliza el evento padre, no obtiene el XP individual de ese curso y se registra la penalización confirmada.
 
 ## 12.4 XP y cancelación
 
@@ -1229,33 +1240,33 @@ Fiscal y Backend deberán revisar estos puntos antes de convertir los requisitos
 
 Estos puntos no deben bloquear la consolidación del PRD, pero deben resolverse antes de implementar el módulo correspondiente o cerrar los tickets técnicos.
 
-| ID | Tema | Pendiente concreto | Responsable sugerido |
+| ID | Tema | Estado / Pendiente concreto | Referencia / Responsable |
 |---|---|---|---|
-| PD-001 | Anticipación de recordatorios | Definir cuánto tiempo antes se generan recordatorios de evento, taller y foro. | Producto / Backend |
-| PD-002 | Convocatoria del evento padre | Precisar fechas de apertura/cierre y si el estado `Reclutando` del padre es una ventana programada o un estado administrado manualmente. | Producto |
-| PD-003 | Geocerca del evento padre | Definir alternativa cuando falle la geolocalización, además del checklist manual autorizado. | Producto / Backend / QA |
-| PD-004 | Cálculo XP y redondeo | **CERRADO.** Ya no aplica tras DEC-022, debido a que se eliminó el modelo de distribución de XP global del evento padre. | DEC-022 |
-| PD-005 | XP global del evento | Definir quién propone y quién autoriza la cantidad global del evento padre. | Producto |
-| PD-006 | Tipos de actividad | **CERRADO.** DEC-016 establece `Foro` como tipo oficial único. La denominación `Exposicion` del respaldo queda sujeta a revisión técnica para normalizar los registros históricos, sin modificar la decisión funcional. | DEC-016 |
-| PD-007 | Responsables múltiples | Precisar si todos los responsables tienen los mismos permisos o si existen responsable titular y colaboradores. | Producto |
-| PD-008 | Folio del evento padre | **CERRADO** Cerrar el formato específico del folio general, diferenciado del folio de actividad. | Producto / Backend |
-| PD-009 | Folio por cinco exposiciones | **CERRADO** Definir exactamente qué exposiciones cuentan, si se requiere que estén finalizadas y el formato del folio de logro. | Producto |
-| PD-010 | Estado de exposiciones | **CERRADO** Precisar cómo se cuenta una exposición impartida cuando hay más de un expositor. | Producto |
-| PD-011 | Horarios | Confirmar si solo se prohíbe duplicar un horario exacto o también cualquier solapamiento parcial. | Producto / Backend |
-| PD-012 | Propagación al finalizar evento | **Cerrado** Cierre selectivo con alerta de confirmación, cancelación de hijas en `Reclutando`, cierre de `Publicada`/`En curso` y preservación de la ventana de +24 horas de corrección en Talleres/Foros (Secciones `6.3` y `6.9`). | Producto |
-| PD-013 | Cancelación administrativa de curso | Precisar si Super Admin puede cancelar un curso completo en circunstancias excepcionales, aunque el alumno no pueda abandonarlo como flujo ordinario. | Producto |
-| PD-014 | PIN | Definir si existen intentos limitados para PIN incorrecto, longitud final, rotación y forma de publicación al instructor/expositor. | Producto / Backend / QA |
-| PD-015 | Cierre de evento padre | Precisar el momento del cierre general de participación y cómo se resuelven casos que no puedan validarse por geolocalización. | Producto |
-| PD-016 | Penalización de inscripción al padre | **CERRADO.** El evento padre no otorga XP ni mantiene una lista general de penalizaciones. Se conserva la penalización de -195 XP únicamente para los cursos hijos que permanezcan en estado `Cursando` al cierre del evento, conforme a DEC-022 y DEC-025. | DEC-022 / DEC-025 |
-| PD-017 | Reenvío de solicitud de expositor | Definir si un alumno rechazado puede volver a postularse a la misma actividad y bajo qué condiciones. | Producto |
-| PD-018 | Campos de solicitud | Completar los campos opcionales que puedan requerirse para la postulación de expositor. | Producto |
-| PD-019 | Historial de expositores | Definir la vigencia exacta de consulta después de finalizar una actividad y los campos visibles. | Producto / Seguridad |
-| PD-020 | Nivel con XP negativo | Confirmado por DEC-019 que los saldos negativos se muestran visualmente en color rojo. Queda pendiente definir únicamente la etiqueta de nivel visible cuando el saldo sea menor que 0 (por ejemplo, mantener `Básico`). | Producto / UX |
-| PD-021 | Google Docs y otros recursos | Precisar qué significa «visitado» para enlaces externos y cómo se integra su seguimiento en cursos. | Producto / Flutter / Backend |
-| PD-022 | Integración de identidad | Confirmado por DEC-020 que `Maestro` e `Instructor` corresponden al mismo rol funcional: `Instructor`. Queda pendiente validar con Fiscal el destino y uso definitivo de la tabla `public.perfiles`. | Backend / Fiscal |
-| PD-023 | Cancelación posterior a la acreditación | Definir cómo revertir movimientos de XP si una actividad se cancela después de que ya se acreditó XP a algún participante. | Producto / Backend / Fiscal |
-| PD-024 | Evento sin actividades elegibles | **CERRADO.** Ya no aplica tras DEC-022, debido a que el evento padre no tiene XP global para distribuir entre actividades hijas. | DEC-022 |
-| PD-025 | Aprobación de externos por invitación | Definir si un usuario `Externo` que ingresa mediante un enlace de invitación y completa el formulario de postulación/participación queda aprobado automáticamente o requiere una acción explícita de aprobación por parte de Super Admin o un instructor autorizado. | Producto / Backend |
+| PD-001 | Anticipación de recordatorios | **CERRADO.** 24 horas antes para Eventos Padre y 1 hora antes para Talleres y Foros, con clave única anti-duplicados (`FR-143`). | Cerrado (Sección 6.13) |
+| PD-002 | Convocatoria del evento padre | **CERRADO.** `Borrador` y `Reclutando` son etapas operativas previas administradas manualmente por cambio de estado de Super Admin; las fechas del padre son únicamente los días reales de ejecución. | Cerrado (Sección 6.3) |
+| PD-003 | Geocerca del evento padre | **CERRADO (No aplica).** El Evento Padre tiene ubicación meramente informativa, sin geocerca ni validación GPS (`FR-021`, `FR-053`). | Cerrado (Secciones 6.3 y 6.6) |
+| PD-004 | Cálculo XP y redondeo | **CERRADO (No aplica).** Se eliminó la distribución de XP global del Evento Padre; cada actividad define su XP individual (`FR-112`). | Cerrado (Sección 6.11) |
+| PD-005 | XP global del evento | **CERRADO (No aplica).** El Evento Padre no otorga XP global; cada actividad define su XP individual (`FR-110`–`FR-112`). | Cerrado (Sección 6.11) |
+| PD-006 | Tipos de actividad | **CERRADO.** `Foro` es el tipo oficial único; en PostgreSQL se conserva `'Exposicion'` en el ENUM mapeado 1:1 a `'foro'` en la API. | Cerrado (Sección 5.2) |
+| PD-007 | Responsables múltiples | **CERRADO.** Cada actividad exige exactamente 1 `titular` (con `instructor_respaldo` obligatorio si es alumno) y admite 0 o más `colaboradores`; los permisos de listas específicas se rigen por las clases de cada instructor (`FR-041`, `FR-042`, `FR-090`). | Cerrado (Secciones 6.5 y 6.9) |
+| PD-008 | Folio del evento padre | **CERRADO.** Formato oficial `UNIX-EV-{NUM_CONTROL}-{ID_EVENTO}-{5DIG}`, usando los primeros 8 caracteres hexadecimales en mayúsculas del UUID como `{ID_EVENTO}` (`FR-131`). | Cerrado (Sección 6.12) |
+| PD-009 | Folio por cinco exposiciones | **CERRADO.** Formato oficial `UNIX-EXP5-{NUM_CONTROL}-{5DIG}`, exclusivo para `Alumno`, contando únicamente Foros y Talleres finalizados no cancelados (`FR-137`). | Cerrado (Sección 6.12) |
+| PD-010 | Estado de exposiciones | **CERRADO.** Si participan varios alumnos expositores (hasta 10) en un Foro o Taller finalizado no cancelado, se acredita +1 exposición válida a cada alumno expositor que impartió la sesión (`FR-137`). | Cerrado (Sección 6.12) |
+| PD-011 | Horarios | **PENDIENTE.** Confirmar si solo se prohíbe duplicar un horario exacto `(instructor, materia, horario)` o también cualquier solapamiento parcial. | Producto / Backend |
+| PD-012 | Propagación al finalizar evento | **CERRADO.** Cierre selectivo con alerta de confirmación, cancelación de hijas en `Reclutando`, cierre de `Publicada`/`En curso` y preservación de la ventana de +24 h en Talleres y Foros (`FR-029.1`, `FR-095`). | Cerrado (Secciones 6.3 y 6.9) |
+| PD-013 | Cancelación administrativa de curso | **PENDIENTE (confirmación formal).** Técnicamente Super Admin ya puede cancelar lógicamente cualquier actividad (incluidos Cursos) sin penalizar a inscritos; falta confirmar si requiere restricciones adicionales. | Producto |
+| PD-014 | PIN | **CERRADO.** Fijo por actividad configurado por Super Admin (máx. 6 chars), visible solo a Super Admin/responsables/expositores aprobados, máx. 3 intentos en ventana de 15 min antes de disparar GPS (`FR-081`, `FR-084`). | Cerrado (Sección 6.9) |
+| PD-015 | Cierre de evento padre | **CERRADO.** El Evento Padre no tiene validación GPS ni listas de asistencia general; su cierre aplica las reglas selectivas de `FR-029.1` y preserva la ventana de +24 h en Talleres y Foros (`FR-053`, `FR-095`). | Cerrado (Secciones 6.3, 6.6 y 6.9) |
+| PD-016 | Penalización de inscripción al padre | **CERRADO.** El evento padre no otorga XP ni mantiene lista general de penalizaciones; se conserva `-195 XP` únicamente para cursos hijos que permanezcan en `Cursando` al cierre del evento (`FR-108`). | Cerrado (Secciones 6.10 y 6.11) |
+| PD-017 | Reenvío de solicitud de expositor | **CERRADO.** Un alumno rechazado no puede volver a postularse a la misma actividad; ante error humano, Super Admin o un instructor responsable puede agregarlo manualmente dentro del tope de 10 (`RN-037`). | Cerrado (Sección 8) |
+| PD-018 | Campos de solicitud | **PENDIENTE.** Confirmar si los campos actuales (`tema_propuesto`, `objetivo_platica`, `experiencia` opcional) son definitivos o se agregarán campos opcionales adicionales. | Producto |
+| PD-019 | Historial de expositores | **PENDIENTE.** Definir la vigencia exacta de consulta de solo lectura para expositores tras finalizar la actividad. | Producto / Seguridad |
+| PD-020 | Nivel con XP negativo | **CERRADO.** Los saldos `< 0` se muestran en color rojo y el alumno conserva el nivel operativo **`Básico`** (estado de recuperación). | Cerrado (Sección 6.14) |
+| PD-021 | Google Docs y otros recursos | **CERRADO.** Google Drive `/preview` (PDF, Word, Docs, imágenes) se completa por scroll/apertura; YouTube exige ≥ 70 % con omisión automática y reporte silencioso ante error real; enlaces externos (ej. Moodle) exigen clic (`FR-109.1`–`FR-109.3`, `RN-039`). | Cerrado (Secciones 6.10 y 8) |
+| PD-022 | Integración de identidad | **CERRADO.** Rol canónico único `Instructor`, autenticación 100 % Django Auth + JWT; la tabla legada `public.perfiles` queda sin uso y sin privilegios de ejecución. | Cerrado (Sección 6.1) |
+| PD-023 | Cancelación posterior a la acreditación | **PENDIENTE.** Definir cómo revertir movimientos en `historial_xp` si una actividad se cancela después de haber acreditado XP a algún participante. | Producto / Backend / Fiscal |
+| PD-024 | Evento sin actividades elegibles | **CERRADO (No aplica).** El evento padre no tiene XP global para distribuir entre actividades hijas (`FR-112`). | Cerrado (Sección 6.11) |
+| PD-025 | Aprobación de externos por invitación | **CERRADO.** Un `Externo` que accede con enlace de un solo uso válido y envía su formulario en `Reclutando` se aprueba automáticamente dentro del tope de 10 expositores (Sección 6.15.2). | Cerrado (Sección 6.15) |
 
 ---
 
@@ -1267,7 +1278,7 @@ La cancelación no equivale a eliminar. Borrar una actividad con inscripciones, 
 
 ## 16.2 Doble consecuencia de un curso incompleto
 
-Para un curso hijo que permanece `Cursando` al finalizar el evento padre, el alumno pierde su proporción del XP global y recibe -195 XP. Esta regla está confirmada, pero deberá explicarse claramente al usuario para evitar que parezca una deducción duplicada accidental.
+Para un curso hijo que permanece `Cursando` al finalizar el evento padre, el alumno pierde el XP individual de ese curso y recibe -195 XP. Esta regla está confirmada, pero deberá explicarse claramente al usuario para evitar que parezca una deducción duplicada accidental.
 
 - **Enlaces privados o caídos en cursos asíncronos:** Los recursos en YouTube o Google Drive configurados como privados o eliminados por terceros podrían impedir a un alumno terminar un curso hijo antes del cierre del Evento Padre. **Mitigación:** validación previa mediante vista previa embebida en el panel del Super Admin, instrucciones explícitas de configuración pública en el correo al instructor, omisión automática del requisito del 70 % ante códigos reales de error del reproductor de YouTube y registro silencioso de enlace roto para corrección administrativa.
 
@@ -1298,8 +1309,8 @@ Esta sección no sustituye el plan de trabajo del equipo ni asigna tickets. Sirv
 2. **Modelo de eventos y actividades:** revisar estados, tipos, responsables, expositores, ubicación y XP.
 3. **Inscripciones y folios:** verificar unicidad, cupos, cancelaciones, folio padre y folios de hijas.
 4. **Listas y asistencia:** confirmar permisos por clase/horario, lista general, PIN, geolocalización, corrección y cierres.
-5. **Cursos:** validar bloques, subtemas, tracking de texto, reproducción del 70 % y enlaces externos.
-6. **Gamificación:** verificar ledger, cálculo del evento padre, redondeo, penalizaciones e idempotencia.
+5. **Cursos:** validar módulos, bloques opcionales, vista previa embebida, scroll, 70 % en YouTube y contingencia por recurso roto.
+6. **Gamificación:** verificar ledger, penalizaciones e idempotencia.
 7. **Notificaciones:** validar generación programada, asociación a evento/actividad, lectura y prevención de duplicados.
 8. **Paneles y experiencia:** contrastar vistas por rol y accesibilidad a datos sensibles.
 
@@ -1327,6 +1338,12 @@ La auditoría debe terminar con una matriz única de «requisito del PRD vs. evi
 | 2026-12-05 | El folio de actividad usa `UNIX-{NUM_CONTROL}-{ID_EVENTO}-{ID_ACTIVIDAD}-{AAA}` y permanece estable ante cambios de asistencia. |
 | 2026-12-05 | Se genera un folio de logro para alumnos que completen cinco exposiciones válidas; el trámite de crédito continúa siendo físico. |
 | 2026-12-05 | Las notificaciones no requieren tiempo real; se consultan al iniciar sesión, abrir la campana o actualizar la página. |
+| 2026-12-06 | Se reemplaza XP global, geocerca de 150 m y listas generales del Evento Padre por XP individual por actividad, ubicación informativa y folio de inscripción del padre; se incorporan `Foro` como tipo único, campo `turno`, bloqueo por dificultad para alumnos y bypass para `Instructor`/`Externo`. |
+| 2026-12-07 | Se retira el estado `archivado` en Eventos Padre; dificultad del padre es solo informativa; saldo XP `< 0` en rojo con nivel `Básico`; máx. 3 intentos de PIN y no re-postulación; formatos oficiales de los 3 folios (`UNIX-...`, `UNIX-EV-...`, `UNIX-EXP5-...`), recordatorios 24 h/1 h y enlace de un solo uso con auto-aprobación para `Externo`. |
+| 2026-12-10 | Eliminación híbrida de cuenta propia (con bloqueo si alumno `< 0 XP`) y solo desactivación por Super Admin; cierre selectivo al finalizar Evento Padre con confirmación y preservación de +24 h; fechas de hijas acotadas al padre; vigencia/caducidad de enlaces en `Reclutando` y reglas de publicación parcial. |
+| 2026-12-19 | Diseño modular ligero de cursos asíncronos (módulos y bloques opcionales con vista previa embebida, solo YouTube ≥ 70 % y Google Drive `/preview`, avance por scroll con fallback sin scroll, contingencia de recurso roto y tabla dedicada de progreso para Ola 3). |
+| 2026-12-22 | Cierre de reglas de Ola 2: auto-inscripción al Evento Padre `Publicado` al reservar hija; separación «Mis clases» vs. modal selector de listas de responsables/cuenta propia con leyenda guía; secuencia PIN → 1 GPS automático + 2 manuales sin descontar por falta de permiso; segmentos de folio (`8 hex` mayúsculas e `IND`); disparo idempotente de XP y `-195 XP` al cierre de +24 h; portadas opcionales únicamente por URL sin subida de archivos. |
+
 
 ---
 
