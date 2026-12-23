@@ -21,6 +21,8 @@ from .views import (
     AceptarInvitacionPorTokenView,
     MisInvitacionesExpositorView,
     AceptarInvitacionPorIdView,
+    MisFoliosView,
+    VerificarFolioView,
 )
 
 urlpatterns = [
@@ -52,4 +54,9 @@ urlpatterns = [
     path('invitaciones-expositor/id/<uuid:invitacion_id>/aceptar/', AceptarInvitacionPorIdView.as_view(), name='aceptar-invitacion-por-id'),
     path('invitaciones-expositor/<str:token>/', InvitacionExpositorTokenView.as_view(), name='consultar-invitacion-token'),
     path('invitaciones-expositor/<str:token>/aceptar/', AceptarInvitacionPorTokenView.as_view(), name='aceptar-invitacion-token'),
+
+    # Folios y Verificador (BE-07)
+    path('mis-folios/', MisFoliosView.as_view(), name='mis-folios'),
+    path('folios/verificar/<str:codigo>/', VerificarFolioView.as_view(), name='verificar-folio'),
+    
 ]
