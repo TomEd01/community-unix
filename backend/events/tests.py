@@ -23,6 +23,7 @@ from .models import (
     MacroEvento,
     Notificacion,
     SolicitudExpositor,
+    AsistenciaCorreccion
 )
 
 REST_SIN_THROTTLE = {
@@ -42,6 +43,7 @@ MODELOS_NO_GESTIONADOS = [
     Folio,
     Notificacion,
     InvitacionExpositor,
+    AsistenciaCorreccion
 ]
 
 
