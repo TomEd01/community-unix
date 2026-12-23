@@ -9,7 +9,7 @@ from rest_framework.response import Response
 from accounts.permissions import EsSuperAdmin
 from accounts.models import Usuario, Instructor, Alumno, Externo
 from .catalogos import LUGARES_ITC
-from .models import MacroEvento, Actividad, ActividadResponsable, ActividadExpositor, SolicitudExpositor, Notificacion, InvitacionExpositor
+from .models import MacroEvento, Actividad, ActividadResponsable, ActividadExpositor, SolicitudExpositor, Notificacion, InvitacionExpositor, AsistenciaActividad, Folio, InscripcionMacro
 from .serializers import (
     SuperAdminMacroEventoSerializer,
     SuperAdminActividadSerializer,
@@ -25,6 +25,11 @@ from .serializers import (
     DIFICULTADES_VALIDAS,
     CrearInvitacionExpositorSerializer,
     RevocarInvitacionExpositorSerializer,
+)
+from .folios import (
+    revocar_folios_actividades,
+    revocar_folios_macro_evento,
+    serializar_folio,
 )
 from .niveles import (
     evaluar_elegibilidad_actividad,
@@ -51,6 +56,7 @@ from .permissions import (
     es_responsable_de_actividad,
     puede_gestionar_actividad,
     puede_ver_pin_actividad,
+    EsInstructorOSuperAdmin,
 )
 
 CONTENEDOR_GENERAL_TITULO = "Actividades Generales UNIX"
@@ -1218,12 +1224,28 @@ class SuperAdminMacroEventoDetailView(APIView):
             if estado_anterior_ev == 'reclutando' and evento.estado in ('publicado', 'finalizado', 'cancelado'):
                 ids_hijas = list(evento.actividades.values_list('id', flat=True))
                 caducar_invitaciones_activas_de_actividades(ids_hijas)
+                revocar_folios_macro_evento(
+                    evento.id,
+                    f"Evento '{evento.titulo}' cancelado.",
+                )
+
+            if estado_anterior_ev != 'cancelado' and evento.estado == 'cancelado':
+                revocar_folios_macro_evento(
+                    evento.id,
+                    f"Evento '{evento.titulo}' cancelado.",
+                    ahora=ahora,
+                )
 
             # Transiciones selectivas al finalizar Evento Padre (DEC-038)
             if se_finaliza:
                 solicitudes_rechazadas = 0
                 if ids_reclutando:
                     evento.actividades.filter(id__in=ids_reclutando).update(estado='cancelada')
+                    revocar_folios_actividades(
+                        ids_reclutando,
+                        f"Actividad cancelada al finalizar el evento '{evento.titulo}'.",
+                        ahora=ahora,
+                    )
                     for act_recl in [a for a in hijas_afectadas if a.estado == 'reclutando']:
                         solicitudes_rechazadas += rechazar_solicitudes_pendientes_con_notificacion(
                             act_recl, request.user, ahora, "el Evento Padre fue finalizado"
@@ -1558,6 +1580,12 @@ class SuperAdminActividadDetailView(APIView):
 
             if estado_anterior != 'finalizada' and actividad.estado == 'finalizada':
                 promover_externos_a_invitado_integracion([actividad])
+                
+            if estado_anterior != 'cancelada' and actividad.estado == 'cancelada':
+                revocar_folios_actividades(
+                    [actividad.id],
+                    f"Actividad '{actividad.titulo}' cancelada.",
+                )
 
         actividad = Actividad.objects.select_related(
             'macro_evento', 'instructor__usuario', 'instructor_respaldo__usuario'
@@ -1591,6 +1619,10 @@ class SuperAdminActividadDetailView(APIView):
         actividad.estado = 'cancelada'
         actividad.save(update_fields=['estado'])
         caducar_invitaciones_activas_de_actividades([actividad.id])
+        revocar_folios_actividades(
+            [actividad.id],
+            f"Actividad '{actividad.titulo}' cancelada.",
+        )
 
         return Response(
             {
@@ -2698,3 +2730,83 @@ class AceptarInvitacionPorIdView(APIView):
                 return err
 
             return _ejecutar_auto_aprobacion_invitacion(invitacion, actividad, request.user, safe_data)
+
+class MisFoliosView(APIView):
+    """BE-07: Lista únicamente los folios del usuario autenticado con su estado derivado en vivo."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        folios = list(
+            Folio.objects.filter(usuario=request.user)
+            .select_related('actividad__macro_evento', 'macro_evento')
+            .order_by('-emitido_at')
+        )
+        if not folios:
+            return Response([], status=status.HTTP_200_OK)
+
+        act_ids = [f.actividad_id for f in folios if f.actividad_id]
+        ev_ids = [f.macro_evento_id for f in folios if f.macro_evento_id]
+
+        asistencias_map = {
+            a.actividad_id: a
+            for a in AsistenciaActividad.objects.filter(
+                usuario=request.user,
+                actividad_id__in=act_ids,
+            )
+        } if act_ids else {}
+
+        inscripciones_map = {
+            i.macro_evento_id: i
+            for i in InscripcionMacro.objects.filter(
+                usuario=request.user,
+                macro_evento_id__in=ev_ids,
+            )
+        } if ev_ids else {}
+
+        ahora = timezone.now()
+        resultado = [
+            serializar_folio(
+                f,
+                incluir_miembro=False,
+                asistencia=asistencias_map.get(f.actividad_id),
+                inscripcion_macro=inscripciones_map.get(f.macro_evento_id),
+                ahora=ahora,
+            )
+            for f in folios
+        ]
+        return Response(resultado, status=status.HTTP_200_OK)
+
+
+class VerificarFolioView(APIView):
+    """FR-133 / FR-136 / BE-07: Verificador oficial restringido a Super Admin e Instructor."""
+    permission_classes = [IsAuthenticated, EsInstructorOSuperAdmin]
+
+    def get(self, request, codigo):
+        codigo_normalizado = (codigo or '').strip().upper()
+        if not codigo_normalizado:
+            return Response(
+                {"error": "Debes proporcionar un código de folio válido.", "codigo": "folio_no_encontrado"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        folio = (
+            Folio.objects.filter(codigo=codigo_normalizado)
+            .select_related(
+                'usuario__alumno',
+                'usuario__instructor',
+                'usuario__externo',
+                'actividad__macro_evento',
+                'macro_evento',
+            )
+            .first()
+        )
+        if folio is None:
+            return Response(
+                {"error": f"No se encontró ningún folio con el código '{codigo_normalizado}'.", "codigo": "folio_no_encontrado"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        return Response(
+            serializar_folio(folio, incluir_miembro=True),
+            status=status.HTTP_200_OK,
+        )
