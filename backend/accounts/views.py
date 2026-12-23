@@ -15,7 +15,7 @@ from .models import Usuario, Alumno, Instructor, Externo, HorarioClase, VinculoA
 from .permissions import EsSuperAdmin
 from events.invitaciones import obtener_estado_externo_payload
 from events.niveles import obtener_resumen_nivel_usuario, TURNOS_ETIQUETAS, calcular_nivel_desde_xp
-from events.models import Actividad, ActividadExpositor, ActividadResponsable, AsistenciaActividad, Folio, HistorialXP, InscripcionMacro, InvitacionExpositor, MacroEvento, Notificacion, SolicitudExpositor
+from events.models import Actividad, ActividadExpositor, ActividadResponsable, AsistenciaActividad, Folio, HistorialXP, InscripcionMacro, InvitacionExpositor, MacroEvento, Notificacion, SolicitudExpositor, AsistenciaCorreccion
 #Libreria para crear un JSON Web Token (JWT)
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenRefreshView
@@ -58,6 +58,13 @@ def usuario_tiene_historial_institucional(usuario):
             | Q(creado_por=usuario)
             | Q(revocado_por=usuario)
         ).exists()
+        or AsistenciaActividad.objects.filter(
+            Q(usuario=usuario)
+            | Q(registrada_por=usuario)
+            | Q(instructor_academico=usuario)
+            | Q(instructor_lista=usuario)
+        ).exists()
+        or AsistenciaCorreccion.objects.filter(corregido_por=usuario).exists()
     ):
         return True
 
