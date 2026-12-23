@@ -204,7 +204,7 @@ Puede:
 - Consultar el PIN de asistencia de esa actividad.
 - Apoyar exclusivamente en la lista general de asistencia de esa actividad.
 - Consultar los datos mínimos necesarios de participantes para esa función: nombre y número de control cuando corresponda.
-- Conservar acceso histórico de consulta después de finalizar la actividad, sin conservar permisos operativos.
+- Conservar de forma permanente únicamente su propio historial personal en solo lectura después de cerrar la ventana de +24 horas (título de la actividad, evento padre si aplica, tipo, fechas, rol `Expositor`, estado final y si acreditó para el conteo de 5 exposiciones), perdiendo automáticamente todo permiso operativo, el acceso al PIN y cualquier dato personal de otros participantes.
 
 No puede:
 
@@ -321,8 +321,8 @@ Todos los alumnos registrados previamente en producción se inicializarán con `
 **FR-010 — Registro de clases del instructor**  
 El instructor puede registrar materias y horarios, incluyendo al menos el nombre de la materia y el intervalo horario.
 
-**FR-011 — Evitar duplicidad de bloques**  
-No se permitirá que un instructor registre dos bloques idénticos de la misma materia y horario. La regla exacta sobre horarios parcialmente solapados queda pendiente de confirmar.
+**FR-011 — Evitar duplicidad exacta y permitir horarios cruzados**  
+No se permitirá que un instructor registre dos bloques idénticos de la misma `(instructor, materia, horario)`. Sí se permiten horarios cruzados o parcialmente solapados entre distintas materias o grupos del mismo instructor (por ejemplo, materias impartidas a la misma hora en distintos días de la semana), para que cada alumno identifique directamente su materia y horario real.
 
 **FR-012 — Vinculación del alumno**  
 El alumno puede buscar un instructor y seleccionar la clase/horario correspondiente.
@@ -400,7 +400,7 @@ El evento padre tendrá un estado propio `Reclutando`. Al entrar en esta etapa, 
 El miembro no necesita completar una solicitud de expositor para acceder a la convocatoria general del evento padre.
 
 **FR-032 — Postulación en actividad hija**  
-La solicitud se presenta directamente en la actividad hija que acepta expositores o ninguno. Como mínimo, incluye tema propuesto, objetivo de la plática y experiencia relacionada con el tema. El responsable del producto podrá añadir otros campos posteriormente.
+La solicitud se presenta directamente en la actividad hija que acepta expositores. El formulario definitivo solicita únicamente tres campos: **tema propuesto**, **objetivo de la plática** y **experiencia relacionada con el tema** (sin campos adicionales en esta etapa; cualquier detalle logístico o material complementario se acuerda por correo electrónico).
 
 **FR-033 — Revisión de postulación**  
 Las solicitudes pueden ser aprobadas o rechazadas por un instructor autorizado o por Super Admin, según los permisos de la actividad.
@@ -502,6 +502,9 @@ Un alumno solo podrá inscribirse a actividades cuya dificultad sea menor o igua
 **FR-067 — Bypass total para `Instructor` y `Externo`:**  
 Los usuarios con rol Instructor o Externo evaden los filtros de turno y el bloqueo por dificultad, pudiendo visualizar y participar en actividades de cualquier horario o nivel (sujeto al flujo de integración inicial del Externo en la Sección 6.15).
 
+**FR-062.1 — Cambio directo de horario / lista antes del inicio (Talleres y Foros)**  
+Si un alumno se equivocó al elegir la materia/horario (o «Participo por cuenta propia») al reservar un Taller o Foro, podrá usar la acción **«Cambiar horario / lista»** únicamente **antes de `fecha_inicio`** (hora servidor `America/Cancun`) para actualizar su selección directamente sobre su inscripción activa, **sin cancelar ni soltar su cupo**, conservando exactamente su mismo código de folio estable, sin generar duplicados y sin alterar su vínculo principal en «Mis clases». Una vez iniciada la actividad (`>= fecha_inicio`), el cambio unilateral de lista queda bloqueado; cualquier aclaración o comprobación posterior se atiende con los instructores responsables o Super Admin dentro de las +24 horas apoyándose en el folio verificable.
+
 ## 6.8 Vinculación histórica durante la inscripción
 
 **FR-070 — Asignación a lista específica o general al reservar una actividad**  
@@ -531,8 +534,8 @@ Los talleres y foros presenciales usarán una combinación de:
 
 Los cursos no utilizan PIN ni geolocalización para acreditar su progreso. El evento padre tiene su propio registro general, descrito en 6.6.
 
-**FR-081 — Preparación del PIN**  
-Super Admin prepara/configura el PIN al crear el bloque de actividad. El PIN será visible para los instructores responsables y expositores autorizados, no para los alumnos.
+**FR-081 — Preparación y formato del PIN**  
+Super Admin configura el PIN al crear o editar el bloque de actividad. Para pasar un Taller o Foro presencial al estado `Publicado`, el PIN es obligatorio y debe constar exactamente de **6 dígitos numéricos**. El PIN es visible únicamente para Super Admin, instructores responsables y expositores aprobados (nunca para alumnos regulares) y su validación cuenta con protección de límite de peticiones (*rate-limit*) dedicada.
 
 **FR-082 — Habilitación**  
 La validación se habilita exactamente en la fecha y hora de inicio de la actividad.
@@ -568,8 +571,8 @@ Cada instructor responsable corrige las asistencias de los alumnos vinculados a 
 **FR-091 — Lista general para incidencias**  
 Los instructores responsables pueden resolver los casos que estén en la lista general según la autorización definida para la actividad.
 
-**FR-092 — Permiso y datos mínimos del expositor**  
-El expositor aprobado puede consultar el PIN de la actividad y apoyar exclusivamente en la **lista general**. No puede consultar ni corregir listas específicas de instructores. En la lista general, el sistema le entregará únicamente los datos mínimos estrictamente necesarios: **nombre completo, número de control y estado de asistencia**.
+**FR-092 — Permiso, datos mínimos y vigencia de acceso del expositor**  
+El expositor aprobado puede consultar el PIN de la actividad y apoyar exclusivamente en la **lista general**, donde recibe únicamente los datos mínimos necesarios: **nombre completo, número de control y estado de asistencia**. No puede consultar ni corregir listas específicas de instructores. Al cerrarse la ventana de **+24 horas** posteriores a `fecha_fin`, el acceso del expositor al PIN y a la lista general (datos de terceros) **caduca automáticamente**; a partir de ese momento conserva de forma permanente y en solo lectura únicamente su propio historial personal de participación (título, evento padre si aplica, tipo, fechas, rol, estado final y acreditación para el logro de 5 exposiciones).
 
 **FR-093 — Varias clases/horarios**  
 Si un instructor tiene más de una clase u horario, cada lista específica se distingue por su clase y horario. Además, puede existir una lista general para los casos no asignados a una lista específica.
@@ -638,6 +641,12 @@ Cada módulo muestra su propia **barra de progreso individual** y renderiza los 
     3. **Enlaces externos (ej. Moodle):** requieren que el usuario haga clic para abrir el enlace (registrando la apertura sin verificar calificaciones externas).
   - Cuando todos los módulos obligatorios alcanzan el **100 %**, el curso cambia automáticamente a estado **`terminado`** y acredita el XP individual correspondiente (para el rol `Alumno`).
 
+**FR-109.4 — Cancelación administrativa excepcional de un curso**  
+Aunque el alumno no dispone de cancelación ordinaria sobre un curso (`FR-109`), Super Admin **sí podrá cambiar un Curso a estado `Cancelado`** en circunstancias excepcionales, requiriendo **confirmación explícita y un motivo obligatorio** que brinde contexto a los usuarios afectados. Al cancelarse un curso:
+1. Se conserva el historial administrativo sin borrado físico.
+2. Se revocan los folios de quienes no lo concluyeron y **no se aplica la penalización de `-195 XP`** a los alumnos que permanecían en estado `Cursando` (incluso si el curso pertenecía a un Evento Padre).
+3. Para alumnos que ya habían alcanzado el estado `Terminado` antes de la cancelación, aplica la regla de conservación y reversión excepcional descrita en `FR-114`.
+
 > **Exención de filtro por turno:** Los cursos asíncronos son visibles para todos los turnos (`AM`, `PM`, `Mixto` y `No definido`), sujetos únicamente a la regla de dificultad para alumnos.
 
 ## 6.11 XP, niveles y penalizaciones
@@ -660,8 +669,10 @@ Los XP se otorgan cuando el alumno completa satisfactoriamente la actividad:
 - Talleres y Foros: asistencia confirmada.
 - Cursos: finalización automática conforme a sus condiciones de acreditación.
 
-**FR-114 – Cancelación de actividades hijas**  
-Si una actividad hija es cancelada, no otorga XP, invalida sus folios asociados y no genera penalizaciones a sus inscritos.
+**FR-114 — Cancelación de actividades y regla posterior a la acreditación de XP**  
+Si una actividad (hija o independiente) se cancela antes de acreditar XP, no otorga puntos, invalida sus folios asociados y no genera penalizaciones a sus inscritos. Cuando ya existan movimientos de XP acreditados, aplican las siguientes reglas de protección del historial inmutable:
+1. **Talleres y Foros presenciales:** Una vez cerrada la ventana de **+24 horas** tras `fecha_fin` y acreditado el XP correspondiente, queda **bloqueada** la transición de la actividad a estado `Cancelado`. Ante un error administrativo excepcional posterior, nunca se borran ni alteran filas del historial de XP; se registra únicamente un **movimiento compensatorio de reversión** (cantidad negativa con motivo obligatorio y clave de idempotencia).
+2. **Cursos asíncronos:** Si Super Admin cancela excepcionalmente un curso cuando ya existen alumnos en estado `Terminado`, dichos alumnos **conservan por defecto el XP legítimamente obtenido** (mientras los alumnos en `Cursando` quedan exentos de `-195 XP`). La reversión compensatoria en el historial de XP, junto con la revocación de folios y notificación a los afectados, procede únicamente si Super Admin confirma de forma explícita una **anulación por error administrativo** (por ejemplo, curso duplicado o inválido).
 
 **FR-115 — Cursos incompletos**
 Un curso hijo que permanezca en estado `Cursando` al finalizar el evento padre no se considera completado y no acredita los XP individuales configurados para esa actividad. El alumno recibe la penalización de -195 XP, conforme a FR-108.
@@ -970,6 +981,11 @@ Al finalizar un Evento Padre se aplica cierre selectivo previa confirmación exp
 | RN-042 | **Control de listas sin alterar «Mis clases»:** Si el instructor vinculado en «Mis clases» no es responsable de la actividad, el alumno elige en un modal el horario de un responsable con quien lleve clase o «Participo por cuenta propia» (lista general), sin modificar su vínculo principal en «Mis clases». |
 | RN-043 | **Disparador único al cierre de +24 h:** En Talleres y Foros, la acreditación de `+puntos_xp` y la penalización `-195 XP` (con notificación) se ejecutan de forma idempotente al congelarse la lista tras vencer las +24 h posteriores a `fecha_fin`. |
 | RN-044 | **Portadas opcionales solo por URL:** Eventos Padre y Actividades admiten una portada opcional únicamente por enlace URL; no existe subida física ni almacenamiento de archivos de imagen en el servidor. |
+| RN-045 | **Cambio de horario / lista antes del inicio:** En Talleres y Foros, antes de `fecha_inicio`, el alumno puede actualizar directamente su selección de lista («Cambiar horario / lista») sin cancelar ni liberar su cupo, manteniendo su mismo folio estable y sin modificar «Mis clases»; tras iniciar la actividad, el cambio unilateral queda bloqueado. |
+| RN-046 | **Corte de acceso del expositor tras +24 h:** Al cerrarse la ventana de `+24 h` posterior a `fecha_fin`, el expositor pierde automáticamente el acceso al PIN y a la lista general (datos personales de terceros), conservando indefinidamente en solo lectura únicamente su propio historial personal de participación. |
+| RN-047 | **Cancelación administrativa excepcional de cursos:** Super Admin puede cancelar un Curso en casos excepcionales con confirmación explícita y motivo obligatorio visible para contexto de los usuarios, conservando historial y sin aplicar `-195 XP` a quienes seguían en `Cursando`. |
+| RN-048 | **Protección de XP acreditado y reversiones auditables:** Talleres y Foros cerrados tras `+24 h` no pueden transicionar a `Cancelado`; cualquier corrección posterior (o anulación explícita de un curso por error administrativo) se realiza exclusivamente mediante movimiento compensatorio de reversión auditable e idempotente en el historial de XP, sin borrar ni modificar filas previas. |
+| RN-049 | **Horarios en «Mis clases»:** Solo se bloquean duplicados exactos `(instructor, materia, horario)`; se permiten franjas horarias cruzadas o solapadas entre distintas materias o grupos. |
 
 ---
 
@@ -1252,19 +1268,19 @@ Estos puntos no deben bloquear la consolidación del PRD, pero deben resolverse 
 | PD-008 | Folio del evento padre | **CERRADO.** Formato oficial `UNIX-EV-{NUM_CONTROL}-{ID_EVENTO}-{5DIG}`, usando los primeros 8 caracteres hexadecimales en mayúsculas del UUID como `{ID_EVENTO}` (`FR-131`). | Cerrado (Sección 6.12) |
 | PD-009 | Folio por cinco exposiciones | **CERRADO.** Formato oficial `UNIX-EXP5-{NUM_CONTROL}-{5DIG}`, exclusivo para `Alumno`, contando únicamente Foros y Talleres finalizados no cancelados (`FR-137`). | Cerrado (Sección 6.12) |
 | PD-010 | Estado de exposiciones | **CERRADO.** Si participan varios alumnos expositores (hasta 10) en un Foro o Taller finalizado no cancelado, se acredita +1 exposición válida a cada alumno expositor que impartió la sesión (`FR-137`). | Cerrado (Sección 6.12) |
-| PD-011 | Horarios | **PENDIENTE.** Confirmar si solo se prohíbe duplicar un horario exacto `(instructor, materia, horario)` o también cualquier solapamiento parcial. | Producto / Backend |
+| PD-011 | Horarios | **CERRADO.** Solo se prohíben duplicados exactos `(instructor, materia, horario)`; se permiten horarios cruzados/solapados entre materias o grupos distintos (`FR-011`, `RN-049`). | Cerrado (Secciones 6.2 y 8) |
 | PD-012 | Propagación al finalizar evento | **CERRADO.** Cierre selectivo con alerta de confirmación, cancelación de hijas en `Reclutando`, cierre de `Publicada`/`En curso` y preservación de la ventana de +24 h en Talleres y Foros (`FR-029.1`, `FR-095`). | Cerrado (Secciones 6.3 y 6.9) |
-| PD-013 | Cancelación administrativa de curso | **PENDIENTE (confirmación formal).** Técnicamente Super Admin ya puede cancelar lógicamente cualquier actividad (incluidos Cursos) sin penalizar a inscritos; falta confirmar si requiere restricciones adicionales. | Producto |
+| PD-013 | Cancelación administrativa de curso | **CERRADO.** Super Admin puede cancelar un Curso en casos excepcionales con confirmación explícita y motivo obligatorio visible para contexto de los usuarios, sin aplicar `-195 XP` a quienes seguían en `Cursando` (`FR-109.4`, `RN-047`). | Cerrado (Secciones 6.10 y 8) |
 | PD-014 | PIN | **CERRADO.** Fijo por actividad configurado por Super Admin (máx. 6 chars), visible solo a Super Admin/responsables/expositores aprobados, máx. 3 intentos en ventana de 15 min antes de disparar GPS (`FR-081`, `FR-084`). | Cerrado (Sección 6.9) |
 | PD-015 | Cierre de evento padre | **CERRADO.** El Evento Padre no tiene validación GPS ni listas de asistencia general; su cierre aplica las reglas selectivas de `FR-029.1` y preserva la ventana de +24 h en Talleres y Foros (`FR-053`, `FR-095`). | Cerrado (Secciones 6.3, 6.6 y 6.9) |
 | PD-016 | Penalización de inscripción al padre | **CERRADO.** El evento padre no otorga XP ni mantiene lista general de penalizaciones; se conserva `-195 XP` únicamente para cursos hijos que permanezcan en `Cursando` al cierre del evento (`FR-108`). | Cerrado (Secciones 6.10 y 6.11) |
 | PD-017 | Reenvío de solicitud de expositor | **CERRADO.** Un alumno rechazado no puede volver a postularse a la misma actividad; ante error humano, Super Admin o un instructor responsable puede agregarlo manualmente dentro del tope de 10 (`RN-037`). | Cerrado (Sección 8) |
-| PD-018 | Campos de solicitud | **PENDIENTE.** Confirmar si los campos actuales (`tema_propuesto`, `objetivo_platica`, `experiencia` opcional) son definitivos o se agregarán campos opcionales adicionales. | Producto |
-| PD-019 | Historial de expositores | **PENDIENTE.** Definir la vigencia exacta de consulta de solo lectura para expositores tras finalizar la actividad. | Producto / Seguridad |
+| PD-018 | Campos de solicitud | **CERRADO.** El formulario de postulación de expositor queda definitivo con 3 campos: tema propuesto, objetivo de la plática y experiencia relacionada (`FR-032`). | Cerrado (Sección 6.4) |
+| PD-019 | Historial de expositores | **CERRADO.** El acceso operativo al PIN y a la lista general caduca al cerrarse la ventana de `+24 h` tras `fecha_fin`; después, el expositor conserva indefinidamente en solo lectura únicamente su propio historial personal sin datos de terceros (`FR-092`, `RN-046`). | Cerrado (Secciones 4.4, 6.9 y 8) |
 | PD-020 | Nivel con XP negativo | **CERRADO.** Los saldos `< 0` se muestran en color rojo y el alumno conserva el nivel operativo **`Básico`** (estado de recuperación). | Cerrado (Sección 6.14) |
 | PD-021 | Google Docs y otros recursos | **CERRADO.** Google Drive `/preview` (PDF, Word, Docs, imágenes) se completa por scroll/apertura; YouTube exige ≥ 70 % con omisión automática y reporte silencioso ante error real; enlaces externos (ej. Moodle) exigen clic (`FR-109.1`–`FR-109.3`, `RN-039`). | Cerrado (Secciones 6.10 y 8) |
 | PD-022 | Integración de identidad | **CERRADO.** Rol canónico único `Instructor`, autenticación 100 % Django Auth + JWT; la tabla legada `public.perfiles` queda sin uso y sin privilegios de ejecución. | Cerrado (Sección 6.1) |
-| PD-023 | Cancelación posterior a la acreditación | **PENDIENTE.** Definir cómo revertir movimientos en `historial_xp` si una actividad se cancela después de haber acreditado XP a algún participante. | Producto / Backend / Fiscal |
+| PD-023 | Cancelación posterior a la acreditación | **CERRADO.** En Talleres/Foros se bloquea cancelar tras cerrar `+24 h`; en Cursos cancelados excepcionalmente quienes ya estaban en `Terminado` conservan su XP por defecto salvo anulación explícita por error administrativo. Toda corrección excepcional usa movimiento compensatorio de reversión en el historial inmutable de XP (`FR-114`, `RN-048`). | Cerrado (Secciones 6.11 y 8) |
 | PD-024 | Evento sin actividades elegibles | **CERRADO (No aplica).** El evento padre no tiene XP global para distribuir entre actividades hijas (`FR-112`). | Cerrado (Sección 6.11) |
 | PD-025 | Aprobación de externos por invitación | **CERRADO.** Un `Externo` que accede con enlace de un solo uso válido y envía su formulario en `Reclutando` se aprueba automáticamente dentro del tope de 10 expositores (Sección 6.15.2). | Cerrado (Sección 6.15) |
 
@@ -1343,7 +1359,7 @@ La auditoría debe terminar con una matriz única de «requisito del PRD vs. evi
 | 2026-12-10 | Eliminación híbrida de cuenta propia (con bloqueo si alumno `< 0 XP`) y solo desactivación por Super Admin; cierre selectivo al finalizar Evento Padre con confirmación y preservación de +24 h; fechas de hijas acotadas al padre; vigencia/caducidad de enlaces en `Reclutando` y reglas de publicación parcial. |
 | 2026-12-19 | Diseño modular ligero de cursos asíncronos (módulos y bloques opcionales con vista previa embebida, solo YouTube ≥ 70 % y Google Drive `/preview`, avance por scroll con fallback sin scroll, contingencia de recurso roto y tabla dedicada de progreso para Ola 3). |
 | 2026-12-22 | Cierre de reglas de Ola 2: auto-inscripción al Evento Padre `Publicado` al reservar hija; separación «Mis clases» vs. modal selector de listas de responsables/cuenta propia con leyenda guía; secuencia PIN → 1 GPS automático + 2 manuales sin descontar por falta de permiso; segmentos de folio (`8 hex` mayúsculas e `IND`); disparo idempotente de XP y `-195 XP` al cierre de +24 h; portadas opcionales únicamente por URL sin subida de archivos. |
-
+| 2026-12-22 | Cierre definitivo de todos los pendientes del PRD (0 abiertos): horarios cruzados permitidos en «Mis clases» (solo duplicados exactos bloqueados); formulario de expositor cerrado en 3 campos; corte de acceso del expositor a PIN y lista general tras `+24 h` (conservando solo historial personal permanente); cancelación administrativa excepcional de cursos con motivo obligatorio y sin `-195 XP` a `Cursando`; bloqueo de cancelación de Talleres/Foros tras cierre `+24 h` y reversiones compensatorias auditables en `historial_xp`; acción «Cambiar horario / lista» antes de `fecha_inicio` sin soltar cupo (bloqueada al iniciar) y PIN numérico obligatorio de 6 dígitos al publicar Talleres/Foros. |
 
 ---
 
