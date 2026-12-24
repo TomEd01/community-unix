@@ -200,15 +200,104 @@ class _SpeakerInvitationManagerState extends State<SpeakerInvitationManager> {
   );
 }
 
+class MySpeakerInvitationsPage extends StatefulWidget {
+  const MySpeakerInvitationsPage({super.key});
+
+  @override
+  State<MySpeakerInvitationsPage> createState() =>
+      _MySpeakerInvitationsPageState();
+}
+
+class _MySpeakerInvitationsPageState extends State<MySpeakerInvitationsPage> {
+  late Future<List<Map<String, dynamic>>> _invitations;
+
+  @override
+  void initState() {
+    super.initState();
+    _invitations = _fetch();
+  }
+
+  Future<List<Map<String, dynamic>>> _fetch() async =>
+      records(await PortalApi.adminRequest('/mis-invitaciones/'));
+
+  void _reload() => setState(() => _invitations = _fetch());
+
+  @override
+  Widget build(BuildContext context) => PortalScaffold(
+    showDataNotice: false,
+    title: 'Mis invitaciones',
+    child: FutureBuilder<List<Map<String, dynamic>>>(
+      future: _invitations,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done) {
+          return const LinearProgressIndicator();
+        }
+        if (snapshot.hasError) {
+          return errorPanel(errorText(snapshot.error!), _reload);
+        }
+        final invitations = snapshot.data ?? [];
+        if (invitations.isEmpty) return emptyPanel('Todavía no tienes invitaciones.');
+
+        return Column(
+          children: [
+            for (final invitation in invitations)
+              _invitationTile(invitation),
+          ],
+        );
+      },
+    ),
+  );
+
+  Widget _invitationTile(Map<String, dynamic> invitation) {
+    final activity = invitation['actividad'];
+    final state = invitation['estado']?.toString() ?? '';
+    final id = invitation['invitacion_id']?.toString() ?? '';
+    final label = switch (state) {
+      'pendiente' => 'Pendiente',
+      'reclamada' => 'Reclamada',
+      'consumida' => 'Utilizada',
+      'revocada' => 'Revocada',
+      _ => state,
+    };
+    return ListTile(
+      title: Text(activity is Map
+          ? activity['titulo']?.toString() ?? 'Invitación para exponer'
+          : 'Invitación para exponer'),
+      subtitle: label.isEmpty ? null : Text(label),
+      trailing: id.isNotEmpty && ['pendiente', 'reclamada'].contains(state)
+          ? TextButton(
+              onPressed: () async {
+                await Navigator.of(context).push(MaterialPageRoute<void>(
+                  builder: (_) => SpeakerInvitationPage.internal(
+                    invitation: invitation,
+                    onContinue: (context) => Navigator.of(context).pop(),
+                  ),
+                ));
+                if (mounted) _reload();
+              },
+              child: const Text('Ver invitación'),
+            )
+          : null,
+    );
+  }
+}
+
 /// Se monta con el token de la ruta una vez que Externo terminó el acceso.
 class SpeakerInvitationPage extends StatefulWidget {
   const SpeakerInvitationPage({
     super.key,
     required this.token,
     required this.onContinue,
-  });
+  }) : invitation = null;
 
-  final String token;
+  const SpeakerInvitationPage.internal({
+    super.key,
+    required Map<String, dynamic> this.invitation,
+    required this.onContinue,
+  }) : token = null;
+
+  final String? token;
+  final Map<String, dynamic>? invitation;
   final void Function(BuildContext) onContinue;
 
   @override
@@ -222,12 +311,14 @@ class _SpeakerInvitationPageState extends State<SpeakerInvitationPage> {
   bool _loading = true;
   bool _submitting = false;
 
-  String get _path => '/invitaciones-expositor/${Uri.encodeComponent(widget.token)}/';
+  String get _path => '/invitaciones-expositor/${Uri.encodeComponent(widget.token!)}/';
 
   @override
   void initState() {
     super.initState();
-    _load();
+    _invitation = widget.invitation;
+    _loading = widget.invitation == null;
+    if (_loading) _load();
   }
 
   Future<void> _load() async {
@@ -264,8 +355,11 @@ class _SpeakerInvitationPageState extends State<SpeakerInvitationPage> {
     if (!mounted || form == null || _submitting) return;
     setState(() => _submitting = true);
     try {
-      final result = await PortalApi.adminRequest('${_path}aceptar/',
-        method: 'POST', data: form);
+      final internalId = widget.invitation?['invitacion_id'];
+      final path = internalId == null
+          ? '${_path}aceptar/'
+          : '/invitaciones-expositor/id/${Uri.encodeComponent('$internalId')}/aceptar/';
+      final result = await PortalApi.adminRequest(path, method: 'POST', data: form);
       if (mounted) setState(() => _success = result is Map
           ? result['mensaje']?.toString() ?? 'Invitación aceptada.'
           : 'Invitación aceptada.');
@@ -303,7 +397,7 @@ class _SpeakerInvitationPageState extends State<SpeakerInvitationPage> {
           const SizedBox(height: 16),
           TextButton(
             onPressed: _submitting ? null : () => widget.onContinue(context),
-            child: const Text('Ir a mi panel'),
+            child: Text(widget.invitation == null ? 'Ir a mi panel' : 'Volver a invitaciones'),
           ),
         ],
       ),

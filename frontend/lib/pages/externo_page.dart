@@ -1,3 +1,4 @@
+import '../portal/speaker_invitations.dart';
 import '../portal/api.dart';
 import '../portal/ui.dart';
 import '../portal/dashboard.dart';
@@ -308,6 +309,23 @@ class _ExternoPageState extends State<ExternoPage> {
                   child: Text('Reintentar', style: TextStyle(color: _orange)),
                 ),
               ],
+            ),
+          ),
+        if (_integrationState != null && _selectedIndex == 0)
+          Align(
+            alignment: Alignment.centerRight,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24),
+              child: TextButton.icon(
+                onPressed: _loggingOut ? null : () async {
+                  await Navigator.of(context).push(MaterialPageRoute<void>(
+                    builder: (_) => const MySpeakerInvitationsPage(),
+                  ));
+                  if (mounted) await _loadProfile();
+                },
+                icon: const Icon(Icons.mail_outline),
+                label: const Text('Mis invitaciones'),
+              ),
             ),
           ),
         Expanded(child: _buildCurrentPage()),

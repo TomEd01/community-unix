@@ -1,3 +1,4 @@
+import 'package:url_launcher/url_launcher.dart';
 import 'dart:math';
 
 import 'package:file_selector/file_selector.dart';
@@ -445,6 +446,7 @@ class _PortalEventsState extends State<PortalEvents> {
                       id: event['id'],
                       type: event['tipo'],
                       adminMode: widget.adminMode,
+                      originalRole: _originalRole,
                     ),
                   ),
                 );
@@ -931,7 +933,15 @@ class EventDetail extends StatefulWidget {
   final String? type;
   final bool adminMode;
 
-  const EventDetail({super.key, required this.id, this.type, this.adminMode = false});
+  final String originalRole;
+
+  const EventDetail({
+    super.key,
+    required this.id,
+    this.type,
+    this.adminMode = false,
+    this.originalRole = '',
+  });
 
   @override
   State<EventDetail> createState() => _EventDetailState();
@@ -980,6 +990,22 @@ class _EventDetailState extends State<EventDetail> {
         setState(() => _error = errorText(e));
       }
     }
+  }
+
+  Future<void> _proposeTopic(String title) async {
+    const recipient = String.fromEnvironment('COURSE_PROPOSALS_EMAIL');
+    if (recipient.trim().isEmpty) {
+      notice(context, 'Falta configurar el correo de propuestas.');
+      return;
+    }
+    final subject = Uri.encodeComponent('Propuesta de tema para $title');
+    final uri = Uri(scheme: 'mailto', path: recipient.trim(), query: 'subject=$subject');
+    try {
+      if (await launchUrl(uri)) return;
+    } catch (_) {
+      // El dispositivo puede no tener un cliente de correo configurado.
+    }
+    if (mounted) notice(context, 'No se pudo abrir la aplicación de correo.');
   }
 
   // REGISTRAR O CANCELAR ASISTENCIA
@@ -1404,6 +1430,14 @@ class _EventDetailState extends State<EventDetail> {
               runSpacing: 12,
 
               children: [
+                if (!isAdmin && widget.originalRole == 'instructor' &&
+                    PortalApi.apiType(e['tipo']) == 'evento' &&
+                    PortalApi.apiState(e['estado']) == 'borrador')
+                  OutlinedButton.icon(
+                    onPressed: _busy ? null : () => _proposeTopic('${e['titulo'] ?? 'Evento'}'),
+                    icon: const Icon(Icons.mail_outline),
+                    label: const Text('Proponer tema'),
+                  ),
                 // BOTONES EXCLUSIVOS DEL SUPER ADMIN
 
                 if (isAdmin) ...[
