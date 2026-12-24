@@ -3,6 +3,9 @@ from rest_framework import serializers
 from urllib.parse import urlparse
 from rest_framework import serializers
 
+import math
+import re
+
 # --- Traductores entre Frontend (minúsculas) y PostgreSQL (ENUM exactos) ---
 
 MAPA_TIPO_DB = {
@@ -37,6 +40,7 @@ ESTADOS_ACTIVIDAD_VALIDOS_DB = set(MAPA_ESTADO_ACTIVIDAD_DB.values())
 # Valores permitidos; los serializadores normalizan la entrada a minúsculas antes de validarla.
 DIFICULTADES_VALIDAS = ('basico', 'intermedio', 'avanzado')
 ESTADOS_MACRO_EVENTO_VALIDOS = ('borrador', 'reclutando', 'publicado', 'finalizado', 'cancelado')
+REGEX_PIN_6_DIGITOS = re.compile(r'^\d{6}$')
 
 # Comprueba el orden de las fechas cuando ambas están presentes en los datos recibidos.
 def validar_rango_fechas(attrs):
@@ -72,6 +76,19 @@ def validar_portada_url(valor):
     if parsed.scheme.lower() not in ('http', 'https') or not parsed.netloc:
         raise serializers.ValidationError(
             "La portada debe ser una URL válida que inicie con 'http://' o 'https://'."
+        )
+    return limpio
+
+def validar_pin_asistencia(valor):
+    """DEC-045: Si se envía pin_asistencia no vacío, debe ser exactamente de 6 dígitos numéricos."""
+    if valor is None:
+        return None
+    limpio = str(valor).strip()
+    if not limpio:
+        return None
+    if not REGEX_PIN_6_DIGITOS.match(limpio):
+        raise serializers.ValidationError(
+            "El PIN de asistencia debe constar exactamente de 6 dígitos numéricos."
         )
     return limpio
 
@@ -116,6 +133,9 @@ class SubeventoSerializer(serializers.Serializer):
         child=serializers.DictField(), required=False, default=list
     )
 
+    def validate_pin_asistencia(self, value):
+        return validar_pin_asistencia(value)
+
     def validate_portada_url(self, value):
         return validar_portada_url(value)
 
@@ -130,6 +150,8 @@ class SubeventoSerializer(serializers.Serializer):
         return super().to_internal_value(mutable)
 
     def validate(self, attrs):
+        if attrs.get('tipo') == 'Curso':
+            attrs['pin_asistencia'] = None
         if attrs.get('tipo') == 'Curso' and attrs.get('estado') == 'reclutando':
             raise serializers.ValidationError({
                 "estado": "Los cursos no pueden tener estado 'reclutando'."
@@ -207,6 +229,9 @@ class SuperAdminActividadSerializer(serializers.Serializer):
         child=serializers.DictField(), required=False, default=list
     )
 
+    def validate_pin_asistencia(self, value):
+        return validar_pin_asistencia(value)
+
     def validate_portada_url(self, value):
         return validar_portada_url(value)
 
@@ -221,6 +246,8 @@ class SuperAdminActividadSerializer(serializers.Serializer):
         return super().to_internal_value(mutable)
 
     def validate(self, attrs):
+        if attrs.get('tipo') == 'Curso':
+            attrs['pin_asistencia'] = None
         if attrs.get('tipo') == 'Curso' and attrs.get('estado') == 'reclutando':
             raise serializers.ValidationError({
                 "estado": "Los cursos no pueden tener estado 'reclutando'."
@@ -313,3 +340,35 @@ class CambiarListaInscripcionSerializer(serializers.Serializer):
                 "Debes indicar un 'horario_lista_id' válido o 'por_cuenta_propia: true'."
             )
         return attrs
+
+class CheckinPinSerializer(serializers.Serializer):
+    """Paso 1 del check-in presencial: valida formato numérico de 6 dígitos."""
+    pin = serializers.CharField(max_length=6, required=True, allow_blank=False)
+
+    def to_internal_value(self, data):
+        mutable = data.copy() if hasattr(data, 'copy') else dict(data)
+        if 'pin' not in mutable and 'pin_asistencia' in mutable:
+            mutable['pin'] = mutable['pin_asistencia']
+        return super().to_internal_value(mutable)
+
+    def validate_pin(self, value):
+        limpio = (value or '').strip()
+        if not REGEX_PIN_6_DIGITOS.match(limpio):
+            raise serializers.ValidationError("El PIN debe tener exactamente 6 dígitos numéricos.")
+        return limpio
+
+class CheckinGpsSerializer(serializers.Serializer):
+    """Paso 2 del check-in presencial: valida coordenadas antes de tocar intentos_gps (DEC-042)."""
+    latitud = serializers.FloatField(required=True, allow_null=False, min_value=-90.0, max_value=90.0)
+    longitud = serializers.FloatField(required=True, allow_null=False, min_value=-180.0, max_value=180.0)
+
+    def validate_latitud(self, value):
+        if not math.isfinite(value):
+            raise serializers.ValidationError("La latitud proporcionada no es válida.")
+        return value
+
+    def validate_longitud(self, value):
+        if not math.isfinite(value):
+            raise serializers.ValidationError("La longitud proporcionada no es válida.")
+        return value
+
