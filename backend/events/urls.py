@@ -29,6 +29,8 @@ from .views import (
     CambiarListaInscripcionView,
     CancelarInscripcionActividadView,
     MisInscripcionesView,
+    CheckinPinView,
+    CheckinGpsView,
 )
 
 urlpatterns = [
@@ -72,6 +74,10 @@ urlpatterns = [
     path('actividades/<uuid:actividad_id>/mi-inscripcion/lista/', CambiarListaInscripcionView.as_view(), name='cambiar-lista-inscripcion'),
     path('actividades/<uuid:actividad_id>/cancelar-inscripcion/', CancelarInscripcionActividadView.as_view(), name='cancelar-inscripcion-actividad'),
     path('mis-inscripciones/', MisInscripcionesView.as_view(), name='mis-inscripciones'),
-    
+
+    # Check-in Presencial: PIN + GPS (BE-08)
+    path('actividades/<uuid:actividad_id>/checkin/pin/', CheckinPinView.as_view(), name='checkin-pin'),
+    path('actividades/<uuid:actividad_id>/checkin/gps/', CheckinGpsView.as_view(), name='checkin-gps'),
+
     
 ]
