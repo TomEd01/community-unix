@@ -1,7 +1,7 @@
 import uuid
 from django.db import models
 from django.conf import settings
-from accounts.models import Usuario, Instructor, Alumno, Externo
+from accounts.models import Usuario, Instructor, Alumno, Externo, HorarioClase
 
 
 class MacroEvento(models.Model):
@@ -11,6 +11,7 @@ class MacroEvento(models.Model):
     estado = models.CharField(max_length=30, default='borrador')  # borrador, reclutando, publicado
     dificultad = models.CharField(max_length=20, default='basico') #Se agrega dificultad basico
     lugar = models.CharField(max_length=180, null=True, blank=True) # Se agrega la ubicación unicamente informativa
+    portada_url = models.CharField(max_length=500, null=True, blank=True)
     fecha_inicio = models.DateTimeField(null=True, blank=True)
     fecha_fin = models.DateTimeField(null=True, blank=True)
     creado_por = models.ForeignKey(
@@ -63,6 +64,8 @@ class Actividad(models.Model):
     puntos_xp = models.IntegerField(null=True, blank=True, default=10)
     pin_asistencia = models.CharField(max_length=6, null=True, blank=True)
     contenido_bloques = models.JSONField(default=list, blank=True)
+    portada_url = models.CharField(max_length=500, null=True, blank=True)
+    asistencia_cerrada_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -81,6 +84,45 @@ class InscripcionMacro(models.Model):
         Usuario, on_delete=models.RESTRICT, null=True, blank=True, db_column='profesor_referencia_id'
     )
     inscrito_at = models.DateTimeField(auto_now_add=True)
+    ESTADO_CHOICES = [
+        ('reservada', 'Reservada'),
+        ('participando', 'Participando'),
+        ('cancelada', 'Cancelada'),
+    ]
+    estado = models.CharField(max_length=20, choices=ESTADO_CHOICES, default='reservada')
+
+    # Fotografía histórica académica (Mis clases)
+    horario_academico = models.ForeignKey(
+        HorarioClase, on_delete=models.SET_NULL, null=True, blank=True,
+        db_column='horario_academico_id', related_name='+'
+    )
+    instructor_academico = models.ForeignKey(
+        Usuario, on_delete=models.RESTRICT, null=True, blank=True,
+        db_column='instructor_academico_id', related_name='+'
+    )
+    instructor_academico_nombre = models.CharField(max_length=200, null=True, blank=True)
+    materia_academica = models.CharField(max_length=150, null=True, blank=True)
+    horario_academico_texto = models.CharField(max_length=120, null=True, blank=True)
+
+    # Lista operativa asignada para esta actividad
+    por_cuenta_propia = models.BooleanField(default=False)
+    horario_lista = models.ForeignKey(
+        HorarioClase, on_delete=models.SET_NULL, null=True, blank=True,
+        db_column='horario_lista_id', related_name='+'
+    )
+    instructor_lista = models.ForeignKey(
+        Usuario, on_delete=models.RESTRICT, null=True, blank=True,
+        db_column='instructor_lista_id', related_name='+'
+    )
+    instructor_lista_nombre = models.CharField(max_length=200, null=True, blank=True)
+    materia_lista = models.CharField(max_length=150, null=True, blank=True)
+    horario_lista_texto = models.CharField(max_length=120, null=True, blank=True)
+
+    # Check-in presencial (contadores y marcas separados)
+    intentos_pin = models.SmallIntegerField(default=0)
+    pin_validado_at = models.DateTimeField(null=True, blank=True)
+    intentos_gps = models.SmallIntegerField(default=0)
+    gps_validado_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -129,7 +171,49 @@ class AsistenciaActividad(models.Model):
     )
     asistio_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
-    estado = models.CharField(max_length=20, default='por_asistir')  # por_asistir, cursando, asistido, terminado, ausente
+    ESTADO_CHOICES = [
+        ('por_asistir', 'Por asistir'),
+        ('cursando', 'Cursando'),
+        ('asistido', 'Asistido'),
+        ('terminado', 'Terminado'),
+        ('ausente', 'Ausente'),
+        ('cancelada', 'Cancelada'),
+    ]
+    estado = models.CharField(max_length=20, choices=ESTADO_CHOICES, default='por_asistir')  # por_asistir, cursando, asistido, terminado, ausente
+    cancelada_at = models.DateTimeField(null=True, blank=True)
+
+    # Fotografía histórica académica (Mis clases)
+    horario_academico = models.ForeignKey(
+        HorarioClase, on_delete=models.SET_NULL, null=True, blank=True,
+        db_column='horario_academico_id', related_name='+'
+    )
+    instructor_academico = models.ForeignKey(
+        Usuario, on_delete=models.RESTRICT, null=True, blank=True,
+        db_column='instructor_academico_id', related_name='+'
+    )
+    instructor_academico_nombre = models.CharField(max_length=200, null=True, blank=True)
+    materia_academica = models.CharField(max_length=150, null=True, blank=True)
+    horario_academico_texto = models.CharField(max_length=120, null=True, blank=True)
+
+    # Lista operativa asignada para esta actividad
+    por_cuenta_propia = models.BooleanField(default=False)
+    horario_lista = models.ForeignKey(
+        HorarioClase, on_delete=models.SET_NULL, null=True, blank=True,
+        db_column='horario_lista_id', related_name='+'
+    )
+    instructor_lista = models.ForeignKey(
+        Usuario, on_delete=models.RESTRICT, null=True, blank=True,
+        db_column='instructor_lista_id', related_name='+'
+    )
+    instructor_lista_nombre = models.CharField(max_length=200, null=True, blank=True)
+    materia_lista = models.CharField(max_length=150, null=True, blank=True)
+    horario_lista_texto = models.CharField(max_length=120, null=True, blank=True)
+
+    # Check-in presencial (contadores y marcas separados)
+    intentos_pin = models.SmallIntegerField(default=0)
+    pin_validado_at = models.DateTimeField(null=True, blank=True)
+    intentos_gps = models.SmallIntegerField(default=0)
+    gps_validado_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -227,7 +311,6 @@ class ActividadExpositor(models.Model):
         db_table = 'actividad_expositores'
         unique_together = ('actividad', 'usuario')
 
-
 class Notificacion(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     usuario = models.ForeignKey(
@@ -251,7 +334,6 @@ class Notificacion(models.Model):
     class Meta:
         managed = False
         db_table = 'notificaciones'
-
 
 class InvitacionExpositor(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -290,3 +372,21 @@ class InvitacionExpositor(models.Model):
     class Meta:
         managed = False
         db_table = 'invitaciones_expositor'
+
+class AsistenciaCorreccion(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    asistencia = models.ForeignKey(
+        AsistenciaActividad, on_delete=models.RESTRICT, db_column='asistencia_id', related_name='correcciones'
+    )
+    estado_anterior = models.CharField(max_length=30)
+    estado_nuevo = models.CharField(max_length=30)
+    corregido_por = models.ForeignKey(
+        Usuario, on_delete=models.RESTRICT, db_column='corregido_por', related_name='+'
+    )
+    motivo = models.TextField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        managed = False
+        db_table = 'asistencia_correcciones'
+
