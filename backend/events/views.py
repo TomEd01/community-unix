@@ -148,15 +148,6 @@ def queryset_actividades_visibles(user):
     es_publica_o_historica = Q(estado__in=['reclutando', 'publicada', 'en_curso', 'finalizada', 'cancelada'])
 
     return qs.filter(es_publica_o_historica | es_borrador_propio).distinct()
-# Precarga solo los expositores aprobados y sus datos de usuario para evitar consultas adicionales al serializar.
-def obtener_prefetch_expositores():
-    return Prefetch(
-        'solicitudes_expositor',
-        queryset=SolicitudExpositor.objects.filter(estado='aprobada').select_related(
-            'usuario__alumno', 'usuario__externo'
-        ).order_by('revisado_at'),
-        to_attr='expositores_aprobados_list'
-    )
 
 def tipo_para_frontend(tipo_db):
     return MAPA_TIPO_FRONT.get(tipo_db, (tipo_db or '').lower())
@@ -361,7 +352,7 @@ def serializar_actividad(act, usuario=None, incluir_pin=False, resumen_nivel=Non
         "permite_solicitudes": tipo_front in ['taller', 'foro'],
     }
 
-    if not incluir_pin and puede_ver_pin_actividad(usuario, act):
+    if incluir_pin:
         data["pin_asistencia"] = act.pin_asistencia
 
     if usuario is not None:
@@ -409,7 +400,7 @@ def serializar_actividad(act, usuario=None, incluir_pin=False, resumen_nivel=Non
         data["motivo_bloqueo"] = motivo_bloqueo
 
         # FR-081 / BE-03: PIN visible solo para Super Admin, responsables y expositores aprobados
-        if (es_encargado or es_expositor_aprobado) and not incluir_pin:
+        if not incluir_pin and puede_ver_pin_actividad(usuario, act):
             data["pin_asistencia"] = act.pin_asistencia
 
     return data
@@ -430,8 +421,6 @@ def serializar_macro_evento(ev, subeventos_filtrados=None, usuario=None, incluir
     total_inscritos = getattr(ev, 'total_inscritos', None)
     if total_inscritos is None:
         total_inscritos = ev.inscritos.exclude(estado='cancelada').count()
-    if total_inscritos is None:
-        total_inscritos = ev.inscritos.count()
 
     info_dificultad = obtener_info_dificultad(getattr(ev, 'dificultad', 'basico'))
 
@@ -1224,10 +1213,6 @@ class SuperAdminMacroEventoDetailView(APIView):
             if estado_anterior_ev == 'reclutando' and evento.estado in ('publicado', 'finalizado', 'cancelado'):
                 ids_hijas = list(evento.actividades.values_list('id', flat=True))
                 caducar_invitaciones_activas_de_actividades(ids_hijas)
-                revocar_folios_macro_evento(
-                    evento.id,
-                    f"Evento '{evento.titulo}' cancelado.",
-                )
 
             if estado_anterior_ev != 'cancelado' and evento.estado == 'cancelado':
                 revocar_folios_macro_evento(
@@ -1296,6 +1281,10 @@ class SuperAdminMacroEventoDetailView(APIView):
 
         caducar_invitaciones_activas_de_actividades(
             list(evento.actividades.values_list('id', flat=True))
+        )
+        revocar_folios_macro_evento(
+            evento.id,
+            f"Evento '{evento.titulo}' cancelado.",
         )
 
         return Response(
@@ -1467,7 +1456,11 @@ class SuperAdminActividadDetailView(APIView):
                 obtener_prefetch_expositores(),
                 obtener_prefetch_responsables(),
             ).annotate(
-                inscritos_actuales=Count('asistencias', distinct=True)
+                inscritos_actuales=Count(
+                    'asistencias',
+                    filter=~Q(asistencias__estado='cancelada'),
+                    distinct=True,
+                )
             ).get(id=actividad_id)
         except Actividad.DoesNotExist:
             return Response({"error": "La actividad especificada no existe."}, status=status.HTTP_404_NOT_FOUND)
