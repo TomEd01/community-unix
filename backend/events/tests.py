@@ -10,7 +10,9 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from .niveles import obtener_resumen_nivel_usuario
 from django.core.cache import cache
-import re
+from unittest.mock import patch
+from rest_framework.throttling import ScopedRateThrottle
+from .views import CheckinPinView
 from .folios import obtener_o_crear_folio_actividad, obtener_o_crear_folio_evento
 from accounts.models import Instructor, Usuario, Alumno, Externo, HorarioClase, VinculoAlumno
 from .models import (
@@ -540,6 +542,7 @@ class BE03ContratosEventosYConvocatoriaTests(APITestCase):
             titulo='Taller CI/CD',
             tipo='Taller',
             estado='reclutando',
+            pin_asistencia='654321',
             instructor=self.profe,
             instructor_respaldo=self.profe,
             creado_por=self.admin,
@@ -1979,24 +1982,23 @@ class BE08CheckinPresencialPinGpsTests(APITestCase):
         asist2.refresh_from_db()
         self.assertEqual(asist2.estado, 'por_asistir')
 
-    @override_settings(
-        REST_FRAMEWORK={
-            'DEFAULT_AUTHENTICATION_CLASSES': ('rest_framework_simplejwt.authentication.JWTAuthentication',),
-            'DEFAULT_THROTTLE_CLASSES': ['rest_framework.throttling.ScopedRateThrottle'],
-            'DEFAULT_THROTTLE_RATES': {'checkin_pin': '2/hour'},
-        }
-    )
     def test_rate_limit_scoped_throttle_en_checkin_pin(self):
         cache.clear()
         ahora = timezone.now()
-        taller = self.crear_taller_presencial(ahora - timedelta(minutes=2), ahora + timedelta(hours=2), pin='482910')
+        taller = self.crear_taller_presencial(
+            ahora - timedelta(minutes=2), ahora + timedelta(hours=2), pin='482910'
+        )
         AsistenciaActividad.objects.create(usuario=self.al1_user, actividad=taller, estado='por_asistir')
 
         self.autenticar(self.al1_user)
-        r1 = self.client.post(f'/api/actividades/{taller.id}/checkin/pin/', {'pin': '000000'}, format='json')
-        r2 = self.client.post(f'/api/actividades/{taller.id}/checkin/pin/', {'pin': '111111'}, format='json')
-        r3 = self.client.post(f'/api/actividades/{taller.id}/checkin/pin/', {'pin': '222222'}, format='json')
+        with patch.object(CheckinPinView, 'throttle_classes', [ScopedRateThrottle]), patch.dict(
+            ScopedRateThrottle.THROTTLE_RATES, {'checkin_pin': '2/hour'}
+        ):
+            r1 = self.client.post(f'/api/actividades/{taller.id}/checkin/pin/', {'pin': '000000'}, format='json')
+            r2 = self.client.post(f'/api/actividades/{taller.id}/checkin/pin/', {'pin': '111111'}, format='json')
+            r3 = self.client.post(f'/api/actividades/{taller.id}/checkin/pin/', {'pin': '222222'}, format='json')
 
         self.assertEqual(r1.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(r2.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(r3.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+
