@@ -12,7 +12,7 @@ from .niveles import obtener_resumen_nivel_usuario
 
 import re
 from .folios import obtener_o_crear_folio_actividad, obtener_o_crear_folio_evento
-from accounts.models import Instructor, Usuario, Alumno, Externo
+from accounts.models import Instructor, Usuario, Alumno, Externo, HorarioClase, VinculoAlumno
 from .models import (
     Actividad,
     ActividadExpositor,
@@ -1366,3 +1366,355 @@ class BE07FoliosYVerificadorTests(APITestCase):
         self.assertFalse(self.profe_user.is_active)
 
 
+@override_settings(REST_FRAMEWORK=REST_SIN_THROTTLE)
+class BE06PortadasInscripcionesYListasTests(APITestCase):
+    @classmethod
+    def setUpClass(cls):
+        asegurar_tablas_events_en_memoria()
+        super().setUpClass()
+
+    def setUp(self):
+        self.admin = Usuario.objects.create_user(email='adm.be06@cancun.tecnm.mx', nombre_completo='Admin BE06')
+        self.admin.rol = 'Instructor'
+        self.admin.is_superuser = True
+        self.admin.save()
+        self.inst_admin = Instructor.objects.create(
+            usuario=self.admin, numero_control='INS-A06', procedencia='ITC',
+            departamento='Sistemas', especialidad='UNIX', grado_academico='Maestría',
+        )
+
+        self.profe_a_user = Usuario.objects.create_user(email='profea.be06@cancun.tecnm.mx', nombre_completo='Profe A')
+        self.profe_a_user.rol = 'Instructor'
+        self.profe_a_user.save()
+        self.profe_a = Instructor.objects.create(
+            usuario=self.profe_a_user, numero_control='INS-PA6', procedencia='ITC',
+            departamento='Sistemas', especialidad='Redes', grado_academico='Maestría',
+        )
+
+        self.profe_b_user = Usuario.objects.create_user(email='profeb.be06@cancun.tecnm.mx', nombre_completo='Profe B')
+        self.profe_b_user.rol = 'Instructor'
+        self.profe_b_user.save()
+        self.profe_b = Instructor.objects.create(
+            usuario=self.profe_b_user, numero_control='INS-PB6', procedencia='ITC',
+            departamento='Sistemas', especialidad='BD', grado_academico='Maestría',
+        )
+
+        self.profe_sin_clases_user = Usuario.objects.create_user(email='profe0.be06@cancun.tecnm.mx', nombre_completo='Profe Sin Clases')
+        self.profe_sin_clases_user.rol = 'Instructor'
+        self.profe_sin_clases_user.save()
+        self.profe_sin_clases = Instructor.objects.create(
+            usuario=self.profe_sin_clases_user, numero_control='INS-P06', procedencia='ITC',
+            departamento='Sistemas', especialidad='Cloud', grado_academico='Licenciatura',
+        )
+
+        self.horario_a = HorarioClase.objects.create(
+            instructor=self.profe_a, materia='Redes I', horario='L-M-V 09:00-11:00'
+        )
+        self.horario_b = HorarioClase.objects.create(
+            instructor=self.profe_b, materia='Bases de Datos', horario='M-J 14:00-16:00'
+        )
+
+        self.al1_user = Usuario.objects.create_user(email='al1.be06@cancun.tecnm.mx', nombre_completo='Alumno Uno')
+        self.al1_user.rol = 'Alumno'
+        self.al1_user.save()
+        self.al1 = Alumno.objects.create(usuario=self.al1_user, numero_control='21530601', procedencia='ITC', turno='mixto')
+
+        self.al2_user = Usuario.objects.create_user(email='al2.be06@cancun.tecnm.mx', nombre_completo='Alumno Dos')
+        self.al2_user.rol = 'Alumno'
+        self.al2_user.save()
+        self.al2 = Alumno.objects.create(usuario=self.al2_user, numero_control='21530602', procedencia='ITC', turno='mixto')
+
+    def autenticar(self, user):
+        refresh = RefreshToken.for_user(user)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {refresh.access_token}')
+
+    def test_portada_url_validacion_http_https_y_rechazo_esquemas_inseguros(self):
+        self.autenticar(self.admin)
+
+        # Rechaza javascript: en MacroEvento
+        res_bad = self.client.post(
+            '/api/superadmin/macro-eventos/',
+            {'titulo': 'Evento XSS', 'portada_url': 'javascript:alert(1)'},
+            format='json',
+        )
+        self.assertEqual(res_bad.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Acepta https:// en MacroEvento y normaliza "" a None en Actividad
+        res_ev = self.client.post(
+            '/api/superadmin/macro-eventos/',
+            {
+                'titulo': 'Semana Portadas',
+                'estado': 'publicado',
+                'portada_url': 'https://cdn.unixitc.mx/portada-evento.jpg',
+            },
+            format='json',
+        )
+        self.assertEqual(res_ev.status_code, status.HTTP_201_CREATED)
+        ev_id = res_ev.data['macro_evento_id']
+
+        res_get_ev = self.client.get(f'/api/eventos/{ev_id}/')
+        self.assertEqual(res_get_ev.data['portada_url'], 'https://cdn.unixitc.mx/portada-evento.jpg')
+
+        # Rechaza data: en Actividad
+        res_bad_act = self.client.post(
+            '/api/superadmin/actividades/',
+            {
+                'macro_evento_id': ev_id,
+                'titulo': 'Taller Data',
+                'tipo': 'taller',
+                'instructor_respaldo_id': self.profe_a.id,
+                'portada_url': 'data:image/png;base64,AAAA',
+            },
+            format='json',
+        )
+        self.assertEqual(res_bad_act.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Vacío normaliza a None
+        res_act = self.client.post(
+            '/api/superadmin/actividades/',
+            {
+                'macro_evento_id': ev_id,
+                'titulo': 'Taller Limpio',
+                'tipo': 'taller',
+                'instructor_respaldo_id': self.profe_a.id,
+                'portada_url': '   ',
+            },
+            format='json',
+        )
+        self.assertEqual(res_act.status_code, status.HTTP_201_CREATED)
+        self.assertIsNone(res_act.data['actividad']['portada_url'])
+
+    def test_inscripcion_cupo_auto_inscripcion_padre_cancelacion_y_re_reserva_mismo_folio(self):
+        ahora = timezone.now()
+        ev = MacroEvento.objects.create(
+            titulo='Semana Linux',
+            estado='publicado',
+            fecha_inicio=ahora + timedelta(days=1),
+            fecha_fin=ahora + timedelta(days=5),
+            creado_por=self.admin,
+        )
+        taller = Actividad.objects.create(
+            macro_evento=ev,
+            titulo='Taller Cupo 1',
+            tipo='Taller',
+            estado='publicada',
+            cupo_maximo=1,
+            fecha_inicio=ahora + timedelta(days=2),
+            fecha_fin=ahora + timedelta(days=2, hours=2),
+            instructor=self.profe_sin_clases,
+            instructor_respaldo=self.profe_sin_clases,
+            creado_por=self.admin,
+        )
+
+        # Alumno 1 se inscribe sin estar en el Evento Padre -> auto-inscribe al Padre y emite ambos folios
+        self.autenticar(self.al1_user)
+        res1 = self.client.post(f'/api/actividades/{taller.id}/inscribirse/', {}, format='json')
+        self.assertEqual(res1.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(res1.data['auto_inscrito_evento_padre'])
+        self.assertIsNotNone(res1.data['folio']['codigo'])
+        self.assertIsNotNone(res1.data['folio_evento_padre']['codigo'])
+        folio_original = res1.data['folio']['codigo']
+        asistencia_id_original = res1.data['asistencia_id']
+
+        # Cupo lleno para Alumno 2 -> 409 cupo_lleno
+        self.autenticar(self.al2_user)
+        res2 = self.client.post(f'/api/actividades/{taller.id}/inscribirse/', {}, format='json')
+        self.assertEqual(res2.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(res2.data['codigo'], 'cupo_lleno')
+
+        # Alumno 1 cancela antes de fecha_inicio -> libera cupo, NO revoca folio, mantiene inscripción al Padre
+        self.autenticar(self.al1_user)
+        res_cancel = self.client.post(f'/api/actividades/{taller.id}/cancelar-inscripcion/')
+        self.assertEqual(res_cancel.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_cancel.data['estado'], 'cancelada')
+        self.assertTrue(res_cancel.data['inscripcion_evento_padre_activa'])
+
+        folio_obj = Folio.objects.get(codigo=folio_original)
+        self.assertIsNone(folio_obj.revocado_at)
+
+        # Verifica que inscritos_actuales bajó a 0
+        detalle_act = self.client.get(f'/api/actividades/{taller.id}/').data
+        self.assertEqual(detalle_act['inscritos_actuales'], 0)
+        self.assertFalse(detalle_act['ya_inscrito'])
+
+        # Re-reserva de Alumno 1 reactiva la misma fila (sin DELETE) y conserva el MISMO folio
+        res_re = self.client.post(f'/api/actividades/{taller.id}/inscribirse/', {}, format='json')
+        self.assertEqual(res_re.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(res_re.data['re_reservada'])
+        self.assertFalse(res_re.data['auto_inscrito_evento_padre'])
+        self.assertEqual(res_re.data['asistencia_id'], asistencia_id_original)
+        self.assertEqual(res_re.data['folio']['codigo'], folio_original)
+        self.assertEqual(AsistenciaActividad.objects.filter(usuario=self.al1_user, actividad=taller).count(), 1)
+
+    def test_bloqueo_cancelacion_tras_inicio_y_en_curso(self):
+        ahora = timezone.now()
+        ev = MacroEvento.objects.create(titulo='Ev Cancelaciones', estado='publicado', creado_por=self.admin)
+        taller_iniciado = Actividad.objects.create(
+            macro_evento=ev,
+            titulo='Taller Ya Iniciado',
+            tipo='Taller',
+            estado='publicada',
+            fecha_inicio=ahora - timedelta(minutes=5),
+            fecha_fin=ahora + timedelta(hours=2),
+            instructor=self.profe_sin_clases,
+            instructor_respaldo=self.profe_sin_clases,
+            creado_por=self.admin,
+        )
+        curso = Actividad.objects.create(
+            macro_evento=ev,
+            titulo='Curso Bash',
+            tipo='Curso',
+            estado='publicada',
+            instructor=self.profe_sin_clases,
+            instructor_respaldo=self.profe_sin_clases,
+            creado_por=self.admin,
+        )
+
+        self.autenticar(self.al1_user)
+        # Inscribe a curso y trata de cancelar -> 400 curso_no_cancelable_por_alumno
+        res_cur = self.client.post(f'/api/actividades/{curso.id}/inscribirse/', {}, format='json')
+        self.assertEqual(res_cur.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res_cur.data['estado'], 'cursando')
+
+        res_cancel_cur = self.client.post(f'/api/actividades/{curso.id}/cancelar-inscripcion/')
+        self.assertEqual(res_cancel_cur.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(res_cancel_cur.data['codigo'], 'curso_no_cancelable_por_alumno')
+
+        # Taller ya iniciado -> 403 cancelacion_bloqueada_tras_inicio
+        AsistenciaActividad.objects.create(usuario=self.al1_user, actividad=taller_iniciado, estado='por_asistir')
+        res_cancel_ini = self.client.post(f'/api/actividades/{taller_iniciado.id}/cancelar-inscripcion/')
+        self.assertEqual(res_cancel_ini.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(res_cancel_ini.data['codigo'], 'cancelacion_bloqueada_tras_inicio')
+
+    def test_selector_tres_reglas_cambiar_lista_y_snapshot_al_borrar_horario(self):
+        ahora = timezone.now()
+        ev = MacroEvento.objects.create(
+            titulo='Semana Listas',
+            estado='publicado',
+            fecha_inicio=ahora + timedelta(days=1),
+            fecha_fin=ahora + timedelta(days=5),
+            creado_por=self.admin,
+        )
+        # Vínculo de Alumno 1 con Profe A en Mis clases
+        vinculo = VinculoAlumno.objects.create(alumno=self.al1, horario_clase=self.horario_a)
+
+        # Taller 1: Profe A es responsable -> Regla 1 (automatico_mi_clase)
+        taller_r1 = Actividad.objects.create(
+            macro_evento=ev,
+            titulo='Taller Profe A',
+            tipo='Taller',
+            estado='publicada',
+            fecha_inicio=ahora + timedelta(days=2),
+            fecha_fin=ahora + timedelta(days=2, hours=2),
+            instructor=self.profe_a,
+            instructor_respaldo=self.profe_a,
+            creado_por=self.admin,
+        )
+        # Taller 2: Profe B es responsable (Profe A NO) -> Regla 2 (seleccionar_horario)
+        taller_r2 = Actividad.objects.create(
+            macro_evento=ev,
+            titulo='Taller Profe B',
+            tipo='Taller',
+            estado='publicada',
+            fecha_inicio=ahora + timedelta(days=3),
+            fecha_fin=ahora + timedelta(days=3, hours=2),
+            instructor=self.profe_b,
+            instructor_respaldo=self.profe_b,
+            creado_por=self.admin,
+        )
+        # Taller 3: Profe sin clases -> Regla 3 (lista_general_directa)
+        taller_r3 = Actividad.objects.create(
+            macro_evento=ev,
+            titulo='Taller General',
+            tipo='Taller',
+            estado='publicada',
+            fecha_inicio=ahora + timedelta(days=4),
+            fecha_fin=ahora + timedelta(days=4, hours=2),
+            instructor=self.profe_sin_clases,
+            instructor_respaldo=self.profe_sin_clases,
+            creado_por=self.admin,
+        )
+
+        self.autenticar(self.al1_user)
+
+        # Verificar opciones-lista para las 3 reglas
+        op1 = self.client.get(f'/api/actividades/{taller_r1.id}/opciones-lista/').data
+        self.assertEqual(op1['modo'], 'automatico_mi_clase')
+        self.assertFalse(op1['requiere_modal'])
+
+        op2 = self.client.get(f'/api/actividades/{taller_r2.id}/opciones-lista/').data
+        self.assertEqual(op2['modo'], 'seleccionar_horario')
+        self.assertTrue(op2['requiere_modal'])
+        self.assertEqual(len(op2['opciones_horario']), 1)
+        self.assertIn('Participo por cuenta propia', op2['leyenda'])
+
+        op3 = self.client.get(f'/api/actividades/{taller_r3.id}/opciones-lista/').data
+        self.assertEqual(op3['modo'], 'lista_general_directa')
+        self.assertFalse(op3['requiere_modal'])
+
+        # Regla 1: inscripción automática con fotografía histórica
+        res_r1 = self.client.post(f'/api/actividades/{taller_r1.id}/inscribirse/', {}, format='json')
+        self.assertEqual(res_r1.status_code, status.HTTP_201_CREATED)
+        self.assertFalse(res_r1.data['por_cuenta_propia'])
+        asist_r1 = AsistenciaActividad.objects.get(id=res_r1.data['asistencia_id'])
+        self.assertEqual(asist_r1.instructor_lista_id, self.profe_a_user.id)
+        self.assertEqual(asist_r1.materia_academica, 'Redes I')
+
+        # Regla 2: rechaza vacío y rechaza horario ajeno (horario_a en Taller de Profe B)
+        self.assertEqual(
+            self.client.post(f'/api/actividades/{taller_r2.id}/inscribirse/', {}, format='json').status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+        res_ajeno = self.client.post(
+            f'/api/actividades/{taller_r2.id}/inscribirse/',
+            {'horario_lista_id': self.horario_a.id},
+            format='json',
+        )
+        self.assertEqual(res_ajeno.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(res_ajeno.data['codigo'], 'horario_no_pertenece_a_actividad')
+
+        # Regla 2: inscribe por_cuenta_propia y luego usa "Cambiar horario / lista" a horario_b
+        res_r2 = self.client.post(
+            f'/api/actividades/{taller_r2.id}/inscribirse/',
+            {'por_cuenta_propia': True},
+            format='json',
+        )
+        self.assertEqual(res_r2.status_code, status.HTTP_201_CREATED)
+        folio_r2 = res_r2.data['folio']['codigo']
+
+        res_chg = self.client.patch(
+            f'/api/actividades/{taller_r2.id}/mi-inscripcion/lista/',
+            {'horario_lista_id': self.horario_b.id},
+            format='json',
+        )
+        self.assertEqual(res_chg.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_chg.data['folio_codigo'], folio_r2)
+        self.assertFalse(res_chg.data['por_cuenta_propia'])
+
+        # Mis clases (accounts_vinculoalumno) sigue intacto con horario_a
+        vinculo.refresh_from_db()
+        self.assertEqual(vinculo.horario_clase_id, self.horario_a.id)
+
+        # Si taller_r2 ya inició, "Cambiar horario / lista" devuelve 403
+        taller_r2.fecha_inicio = ahora - timedelta(minutes=1)
+        taller_r2.save(update_fields=['fecha_inicio'])
+        res_chg_lock = self.client.patch(
+            f'/api/actividades/{taller_r2.id}/mi-inscripcion/lista/',
+            {'por_cuenta_propia': True},
+            format='json',
+        )
+        self.assertEqual(res_chg_lock.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(res_chg_lock.data['codigo'], 'cambio_lista_bloqueado_tras_inicio')
+
+        # Borrar HorarioClase de Profe B deja horario_lista_id=None conservando snapshots de texto
+        self.horario_b.delete()
+        asist_r2 = AsistenciaActividad.objects.get(usuario=self.al1_user, actividad=taller_r2)
+        self.assertIsNone(asist_r2.horario_lista_id)
+        self.assertEqual(asist_r2.materia_lista, 'Bases de Datos')
+        self.assertEqual(asist_r2.instructor_lista_nombre, 'Profe B')
+
+        # Verificar /api/mis-inscripciones/
+        res_mis = self.client.get('/api/mis-inscripciones/')
+        self.assertEqual(res_mis.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(res_mis.data['eventos']), 1)
+        self.assertEqual(len(res_mis.data['actividades']), 2)
