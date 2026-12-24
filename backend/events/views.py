@@ -1,6 +1,7 @@
 from django.db import transaction, IntegrityError
 from django.utils import timezone
 from rest_framework import status
+import hmac
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
 from django.db.models import Q, Count, Prefetch
@@ -27,6 +28,9 @@ from .serializers import (
     RevocarInvitacionExpositorSerializer,
     InscribirActividadSerializer,
     CambiarListaInscripcionSerializer,
+    CheckinPinSerializer,
+    CheckinGpsSerializer,
+    REGEX_PIN_6_DIGITOS
 )
 from .folios import (
     revocar_folios_actividades,
@@ -71,6 +75,12 @@ from .permissions import (
     puede_gestionar_actividad,
     puede_ver_pin_actividad,
     EsInstructorOSuperAdmin,
+)
+from .asistencia_utils import (
+    MAX_INTENTOS_GPS,
+    MAX_INTENTOS_PIN,
+    calcular_distancia_haversine_m,
+    evaluar_ventana_checkin,
 )
 
 CONTENEDOR_GENERAL_TITULO = "Actividades Generales UNIX"
@@ -246,6 +256,24 @@ def validar_fechas_hija_en_rango_padre(macro_evento, tipo_db, fecha_inicio, fech
         if macro_evento.fecha_fin and fecha_fin and fecha_fin > macro_evento.fecha_fin:
             return "La fecha de finalización de la actividad hija no puede ser posterior a la fecha de finalización del Evento Padre."
 
+    return None
+
+def validar_pin_obligatorio_para_publicacion(tipo_db, estado_db, pin_valor):
+    """
+    DEC-045: Al crear o cambiar un Taller o Foro a 'publicada'/'en_curso',
+    es obligatorio contar con un PIN numérico de exactamente 6 dígitos.
+    """
+    if (tipo_db or '') == 'Curso':
+        return None
+    if estado_db in ('publicada', 'en_curso'):
+        if not isinstance(pin_valor, str) or not REGEX_PIN_6_DIGITOS.match(pin_valor):
+            return Response(
+                {
+                    "error": "Los Talleres y Foros requieren un PIN numérico de 6 dígitos para poder publicarse.",
+                    "codigo": "pin_requerido_para_publicar",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
     return None
 
 def serializar_actividad(act, usuario=None, incluir_pin=False, resumen_nivel=None):
@@ -1021,11 +1049,18 @@ class SuperAdminMacroEventosView(APIView):
 
                 cupo_final = None if sub.get('cupo_ilimitado') else sub.get('cupo_maximo', 30)
 
+                pin_sub = None if tipo_sub == 'Curso' else sub.get('pin_asistencia')
+                err_pin = validar_pin_obligatorio_para_publicacion(tipo_sub, estado_sub, pin_sub)
+                if err_pin is not None:
+                    transaction.set_rollback(True)
+                    return err_pin
+
                 act = Actividad.objects.create(
                     macro_evento=nuevo_evento,
                     titulo=sub['titulo'].strip(),
                     descripcion=sub.get('descripcion', '').strip(),
                     tipo=tipo_sub,
+                    pin_asistencia=pin_sub,
                     estado=estado_sub,
                     # DEC-029: dificultad propia por actividad hija, sin herencia forzada del padre
                     dificultad=sub.get('dificultad', 'basico'),
@@ -1427,12 +1462,19 @@ class SuperAdminActividadesView(APIView):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
+        estado_inicial_act = safe_data.get('estado', 'borrador')
+        pin_inicial_act = None if tipo_db == 'Curso' else safe_data.get('pin_asistencia')
+        err_pin = validar_pin_obligatorio_para_publicacion(tipo_db, estado_inicial_act, pin_inicial_act)
+        if err_pin is not None:
+            return err_pin
+
         with transaction.atomic():
             nueva_act = Actividad.objects.create(
                 macro_evento=macro_evento,
                 titulo=safe_data['titulo'].strip(),
                 descripcion=safe_data.get('descripcion', '').strip(),
                 tipo=tipo_db,
+                pin_asistencia=pin_inicial_act,
                 estado=safe_data.get('estado', 'borrador'),
                 # DEC-029: dificultad propia por actividad, sin herencia del padre
                 dificultad=safe_data.get('dificultad', 'basico'),
@@ -1557,6 +1599,7 @@ class SuperAdminActividadDetailView(APIView):
         # Reglas de lugar y fecha_fin (forzar "En línea" y sin fecha_fin si es Curso)
         if tipo_final == 'Curso':
             actividad.lugar = "En línea"
+            actividad.pin_asistencia = None
             actividad.latitud_actividad = None
             actividad.longitud_actividad = None
             actividad.radio_geocerca_m = 50
@@ -1587,6 +1630,12 @@ class SuperAdminActividadDetailView(APIView):
                 {"error": error_rango, "codigo": "fecha_hija_fuera_de_rango"},
                 status=status.HTTP_400_BAD_REQUEST
             )
+
+        err_pin = validar_pin_obligatorio_para_publicacion(
+            tipo_final, estado_final, actividad.pin_asistencia
+        )
+        if err_pin is not None:
+            return err_pin
 
         actividad.instructor = instructor_obj
         actividad.instructor_respaldo = respaldo_obj
@@ -3432,4 +3481,335 @@ class MisInscripcionesView(APIView):
                 "actividades": actividades_data,
             },
             status=status.HTTP_200_OK,
+        )
+
+class CheckinPinView(APIView):
+    """
+    BE-08 Paso 1: Valida PIN de 6 dígitos en ventana de 15 min (America/Cancun),
+    con ScopedRateThrottle ('checkin_pin') y máximo 3 intentos persistentes separados del GPS.
+    """
+    permission_classes = [IsAuthenticated]
+    throttle_scope = 'checkin_pin'
+
+    def post(self, request, actividad_id):
+        serializer = CheckinPinSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        pin_recibido = serializer.validated_data['pin']
+
+        ahora = timezone.now()
+        with transaction.atomic():
+            actividad = Actividad.objects.select_related('macro_evento').filter(id=actividad_id).first()
+            if actividad is None:
+                return Response({"error": "La actividad no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+            if actividad.tipo == 'Curso':
+                return Response(
+                    {
+                        "error": "Los cursos asíncronos no utilizan check-in presencial con PIN.",
+                        "codigo": "curso_sin_checkin_presencial",
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            asistencia = AsistenciaActividad.objects.select_for_update().filter(
+                usuario=request.user, actividad=actividad
+            ).first()
+            if asistencia is None or asistencia.estado == 'cancelada':
+                return Response(
+                    {
+                        "error": "No tienes una inscripción activa en esta actividad.",
+                        "codigo": "inscripcion_no_encontrada",
+                    },
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+
+            if asistencia.estado == 'asistido':
+                return Response(
+                    {
+                        "mensaje": "Tu asistencia ya fue confirmada previamente.",
+                        "pin_validado": True,
+                        "pin_ya_validado": True,
+                        "asistencia_confirmada": True,
+                        "intentos_pin": asistencia.intentos_pin,
+                        "intentos_pin_restantes": max(MAX_INTENTOS_PIN - asistencia.intentos_pin, 0),
+                        "intentos_gps": asistencia.intentos_gps,
+                        "intentos_gps_restantes": max(MAX_INTENTOS_GPS - asistencia.intentos_gps, 0),
+                    },
+                    status=status.HTTP_200_OK,
+                )
+
+            if asistencia.estado != 'por_asistir':
+                return Response(
+                    {
+                        "error": f"No puedes hacer check-in con estado '{asistencia.estado}'.",
+                        "codigo": "checkin_no_disponible",
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            ventana_ok, cod_ventana, msg_ventana = evaluar_ventana_checkin(actividad, ahora=ahora)
+            if not ventana_ok:
+                return Response(
+                    {"error": msg_ventana, "codigo": cod_ventana},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            if asistencia.pin_validado_at is not None:
+                return Response(
+                    {
+                        "mensaje": "Tu PIN ya fue validado. Continúa con la validación de ubicación GPS.",
+                        "pin_validado": True,
+                        "pin_ya_validado": True,
+                        "pin_validado_at": asistencia.pin_validado_at,
+                        "intentos_pin": asistencia.intentos_pin,
+                        "intentos_pin_restantes": max(MAX_INTENTOS_PIN - asistencia.intentos_pin, 0),
+                        "intentos_gps": asistencia.intentos_gps,
+                        "intentos_gps_restantes": max(MAX_INTENTOS_GPS - asistencia.intentos_gps, 0),
+                        "siguiente_paso": "validar_gps",
+                    },
+                    status=status.HTTP_200_OK,
+                )
+
+            if asistencia.intentos_pin >= MAX_INTENTOS_PIN:
+                return Response(
+                    {
+                        "error": "Agotaste los 3 intentos de PIN. Tu asistencia queda sujeta a revisión manual dentro de las 24 horas posteriores al evento.",
+                        "codigo": "intentos_pin_agotados",
+                        "intentos_pin": asistencia.intentos_pin,
+                        "intentos_pin_restantes": 0,
+                        "bloqueado_por_intentos": True,
+                        "pasa_a_revision_manual": True,
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            pin_esperado = (actividad.pin_asistencia or '').strip()
+            if not pin_esperado or not hmac.compare_digest(pin_recibido, pin_esperado):
+                asistencia.intentos_pin = min(asistencia.intentos_pin + 1, MAX_INTENTOS_PIN)
+                asistencia.save(update_fields=['intentos_pin'])
+                restantes = max(MAX_INTENTOS_PIN - asistencia.intentos_pin, 0)
+                bloqueado = asistencia.intentos_pin >= MAX_INTENTOS_PIN
+                return Response(
+                    {
+                        "error": (
+                            "PIN incorrecto. Agotaste tus 3 intentos; solicita revisión manual dentro de +24 h."
+                            if bloqueado
+                            else f"PIN incorrecto. Te quedan {restantes} intento(s)."
+                        ),
+                        "codigo": "pin_incorrecto",
+                        "intentos_pin": asistencia.intentos_pin,
+                        "intentos_pin_restantes": restantes,
+                        "bloqueado_por_intentos": bloqueado,
+                        "pasa_a_revision_manual": bloqueado,
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            asistencia.pin_validado_at = ahora
+            asistencia.save(update_fields=['pin_validado_at'])
+
+        return Response(
+            {
+                "mensaje": "PIN validado correctamente. Procede a verificar tu ubicación GPS.",
+                "pin_validado": True,
+                "pin_ya_validado": False,
+                "pin_validado_at": asistencia.pin_validado_at,
+                "intentos_pin": asistencia.intentos_pin,
+                "intentos_pin_restantes": max(MAX_INTENTOS_PIN - asistencia.intentos_pin, 0),
+                "intentos_gps": asistencia.intentos_gps,
+                "intentos_gps_restantes": max(MAX_INTENTOS_GPS - asistencia.intentos_gps, 0),
+                "siguiente_paso": "validar_gps",
+            },
+            status=status.HTTP_200_OK,
+        )
+
+class CheckinGpsView(APIView):
+    """
+    BE-08 Paso 2: Valida geocerca Haversine con hasta 3 intentos GPS (1 automático + 2 manuales).
+    DEC-042: Si faltan coordenadas o son nulas/inválidas, responde 400 SIN descontar intento GPS.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, actividad_id):
+        # Validación previa de coordenadas: jamás incrementa intentos_gps si el payload es inválido
+        serializer = CheckinGpsSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(
+                {
+                    "error": "No se recibieron coordenadas GPS válidas (latitud y longitud). No se descontó ningún intento.",
+                    "codigo": "coordenadas_requeridas",
+                    "detalles": serializer.errors,
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        lat_alumno = serializer.validated_data['latitud']
+        lon_alumno = serializer.validated_data['longitud']
+        ahora = timezone.now()
+
+        with transaction.atomic():
+            actividad = Actividad.objects.select_related('macro_evento').filter(id=actividad_id).first()
+            if actividad is None:
+                return Response({"error": "La actividad no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+            if actividad.tipo == 'Curso':
+                return Response(
+                    {
+                        "error": "Los cursos asíncronos no utilizan check-in presencial por GPS.",
+                        "codigo": "curso_sin_checkin_presencial",
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            if actividad.latitud_actividad is None or actividad.longitud_actividad is None:
+                return Response(
+                    {
+                        "error": "Esta actividad no tiene coordenadas de sede configuradas para validación GPS.",
+                        "codigo": "geocerca_no_configurada",
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            asistencia = AsistenciaActividad.objects.select_for_update().filter(
+                usuario=request.user, actividad=actividad
+            ).first()
+            if asistencia is None or asistencia.estado == 'cancelada':
+                return Response(
+                    {
+                        "error": "No tienes una inscripción activa en esta actividad.",
+                        "codigo": "inscripcion_no_encontrada",
+                    },
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+
+            radio_m = actividad.radio_geocerca_m or 50
+
+            if asistencia.estado == 'asistido' and asistencia.gps_validado_at is not None:
+                return Response(
+                    {
+                        "mensaje": "Tu asistencia ya fue confirmada previamente.",
+                        "asistencia_confirmada": True,
+                        "ya_confirmada": True,
+                        "estado": asistencia.estado,
+                        "metodo": asistencia.metodo,
+                        "distancia_metros": asistencia.distancia_metros,
+                        "radio_geocerca_m": radio_m,
+                        "intentos_gps": asistencia.intentos_gps,
+                        "intentos_gps_restantes": max(MAX_INTENTOS_GPS - asistencia.intentos_gps, 0),
+                        "asistio_at": asistencia.asistio_at,
+                    },
+                    status=status.HTTP_200_OK,
+                )
+
+            ventana_ok, cod_ventana, msg_ventana = evaluar_ventana_checkin(actividad, ahora=ahora)
+            if not ventana_ok:
+                return Response(
+                    {"error": msg_ventana, "codigo": cod_ventana},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            if asistencia.pin_validado_at is None:
+                return Response(
+                    {
+                        "error": "Primero debes validar el PIN de asistencia antes de enviar tu ubicación GPS.",
+                        "codigo": "pin_no_validado",
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            if asistencia.estado != 'por_asistir':
+                return Response(
+                    {
+                        "error": f"No puedes confirmar asistencia con estado '{asistencia.estado}'.",
+                        "codigo": "checkin_no_disponible",
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            if asistencia.intentos_gps >= MAX_INTENTOS_GPS:
+                return Response(
+                    {
+                        "error": "Agotaste los 3 intentos de geolocalización. Tu asistencia pasa a revisión manual sin penalización automática.",
+                        "codigo": "intentos_gps_agotados",
+                        "intentos_gps": asistencia.intentos_gps,
+                        "intentos_gps_restantes": 0,
+                        "pasa_a_revision_manual": True,
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            distancia_m = round(
+                calcular_distancia_haversine_m(
+                    lat_alumno,
+                    lon_alumno,
+                    actividad.latitud_actividad,
+                    actividad.longitud_actividad,
+                ),
+                2,
+            )
+
+            asistencia.intentos_gps = min(asistencia.intentos_gps + 1, MAX_INTENTOS_GPS)
+            asistencia.latitud_alumno = lat_alumno
+            asistencia.longitud_alumno = lon_alumno
+            asistencia.distancia_metros = distancia_m
+
+            if distancia_m <= radio_m:
+                asistencia.gps_validado_at = ahora
+                asistencia.asistio_at = ahora
+                asistencia.metodo = 'check_in'
+                asistencia.estado = 'asistido'
+                asistencia.save(
+                    update_fields=[
+                        'intentos_gps',
+                        'latitud_alumno',
+                        'longitud_alumno',
+                        'distancia_metros',
+                        'gps_validado_at',
+                        'asistio_at',
+                        'metodo',
+                        'estado',
+                    ]
+                )
+                return Response(
+                    {
+                        "mensaje": "¡Asistencia confirmada correctamente!",
+                        "asistencia_confirmada": True,
+                        "estado": asistencia.estado,
+                        "metodo": asistencia.metodo,
+                        "distancia_metros": distancia_m,
+                        "radio_geocerca_m": radio_m,
+                        "intentos_gps": asistencia.intentos_gps,
+                        "intentos_gps_restantes": max(MAX_INTENTOS_GPS - asistencia.intentos_gps, 0),
+                        "asistio_at": asistencia.asistio_at,
+                    },
+                    status=status.HTTP_200_OK,
+                )
+
+            asistencia.save(
+                update_fields=[
+                    'intentos_gps',
+                    'latitud_alumno',
+                    'longitud_alumno',
+                    'distancia_metros',
+                ]
+            )
+            restantes = max(MAX_INTENTOS_GPS - asistencia.intentos_gps, 0)
+            pasa_manual = asistencia.intentos_gps >= MAX_INTENTOS_GPS
+
+        return Response(
+            {
+                "error": (
+                    f"Ubicación fuera del radio permitido ({distancia_m} m > {radio_m} m). Agotaste tus 3 intentos; solicita revisión manual."
+                    if pasa_manual
+                    else f"Ubicación fuera del radio permitido ({distancia_m} m > {radio_m} m). Te quedan {restantes} reintento(s)."
+                ),
+                "codigo": "fuera_de_geocerca",
+                "asistencia_confirmada": False,
+                "distancia_metros": distancia_m,
+                "radio_geocerca_m": radio_m,
+                "intentos_gps": asistencia.intentos_gps,
+                "intentos_gps_restantes": restantes,
+                "pasa_a_revision_manual": pasa_manual,
+            },
+            status=status.HTTP_400_BAD_REQUEST,
         )
