@@ -1,5 +1,8 @@
 from rest_framework import serializers
 
+from urllib.parse import urlparse
+from rest_framework import serializers
+
 # --- Traductores entre Frontend (minúsculas) y PostgreSQL (ENUM exactos) ---
 
 MAPA_TIPO_DB = {
@@ -56,6 +59,22 @@ def normalizar_estado_actividad(valor):
     limpio = valor.strip().lower()
     return MAPA_ESTADO_ACTIVIDAD_DB.get(limpio, limpio)
 
+def validar_portada_url(valor):
+    """DEC-043: Acepta solo URLs http:// o https:// (máx 500 chars); vacío se normaliza a None."""
+    if valor is None:
+        return None
+    limpio = valor.strip()
+    if not limpio:
+        return None
+    if len(limpio) > 500:
+        raise serializers.ValidationError("La URL de portada no puede superar los 500 caracteres.")
+    parsed = urlparse(limpio)
+    if parsed.scheme.lower() not in ('http', 'https') or not parsed.netloc:
+        raise serializers.ValidationError(
+            "La portada debe ser una URL válida que inicie con 'http://' o 'https://'."
+        )
+    return limpio
+
 class ResponsableActividadInputSerializer(serializers.Serializer):
     """Entrada para asignar responsables (exactamente 1 titular + colaboradores opcionales)."""
     usuario_id = serializers.IntegerField(required=True, min_value=1)
@@ -82,6 +101,7 @@ class SubeventoSerializer(serializers.Serializer):
     fecha_inicio = serializers.DateTimeField(required=False, allow_null=True)
     fecha_fin = serializers.DateTimeField(required=False, allow_null=True)
     lugar = serializers.CharField(max_length=180, required=False, allow_blank=True, allow_null=True)
+    portada_url = serializers.CharField(max_length=500, required=False, allow_blank=True, allow_null=True)
     latitud_actividad = serializers.FloatField(required=False, allow_null=True)
     longitud_actividad = serializers.FloatField(required=False, allow_null=True)
     radio_geocerca_m = serializers.IntegerField(required=False, min_value=5, max_value=1000, default=50)
@@ -95,6 +115,9 @@ class SubeventoSerializer(serializers.Serializer):
     contenido_bloques = serializers.ListField(
         child=serializers.DictField(), required=False, default=list
     )
+
+    def validate_portada_url(self, value):
+        return validar_portada_url(value)
 
     def to_internal_value(self, data):
         mutable = data.copy() if hasattr(data, 'copy') else dict(data)
@@ -130,10 +153,14 @@ class SuperAdminMacroEventoSerializer(serializers.Serializer):
         default='basico'
     )
     lugar = serializers.CharField(max_length=180, required=False, allow_blank=True, allow_null=True)
+    portada_url = serializers.CharField(max_length=500, required=False, allow_blank=True, allow_null=True)
     fecha_inicio = serializers.DateTimeField(required=False, allow_null=True)
     fecha_fin = serializers.DateTimeField(required=False, allow_null=True)
     subeventos = SubeventoSerializer(many=True, required=False)
     confirmar_cierre_activas = serializers.BooleanField(required=False, default=False)
+
+    def validate_portada_url(self, value):
+        return validar_portada_url(value)
 
     def to_internal_value(self, data):
         mutable = data.copy() if hasattr(data, 'copy') else dict(data)
@@ -166,6 +193,7 @@ class SuperAdminActividadSerializer(serializers.Serializer):
     fecha_inicio = serializers.DateTimeField(required=False, allow_null=True)
     fecha_fin = serializers.DateTimeField(required=False, allow_null=True)
     lugar = serializers.CharField(max_length=180, required=False, allow_blank=True, allow_null=True)
+    portada_url = serializers.CharField(max_length=500, required=False, allow_blank=True, allow_null=True)
     latitud_actividad = serializers.FloatField(required=False, allow_null=True)
     longitud_actividad = serializers.FloatField(required=False, allow_null=True)
     radio_geocerca_m = serializers.IntegerField(required=False, min_value=5, max_value=1000, default=50)
@@ -178,6 +206,9 @@ class SuperAdminActividadSerializer(serializers.Serializer):
     contenido_bloques = serializers.ListField(
         child=serializers.DictField(), required=False, default=list
     )
+
+    def validate_portada_url(self, value):
+        return validar_portada_url(value)
 
     def to_internal_value(self, data):
         mutable = data.copy() if hasattr(data, 'copy') else dict(data)
@@ -252,3 +283,33 @@ class RevocarInvitacionExpositorSerializer(serializers.Serializer):
 
     def validate_motivo_revocacion(self, value):
         return (value or '').strip()
+
+class InscribirActividadSerializer(serializers.Serializer):
+    """Payload opcional para elegir lista operativa al inscribirse en Taller o Foro (BE-06)."""
+    horario_lista_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+    por_cuenta_propia = serializers.BooleanField(required=False, default=False)
+
+    def validate(self, attrs):
+        if attrs.get('horario_lista_id') is not None and attrs.get('por_cuenta_propia'):
+            raise serializers.ValidationError(
+                "No puedes seleccionar un horario de instructor y 'por_cuenta_propia' al mismo tiempo."
+            )
+        return attrs
+
+class CambiarListaInscripcionSerializer(serializers.Serializer):
+    """DEC-045: Exige elegir explícitamente un horario válido o 'por_cuenta_propia: true'."""
+    horario_lista_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+    por_cuenta_propia = serializers.BooleanField(required=False, default=False)
+
+    def validate(self, attrs):
+        tiene_horario = attrs.get('horario_lista_id') is not None
+        cuenta_propia = bool(attrs.get('por_cuenta_propia'))
+        if tiene_horario and cuenta_propia:
+            raise serializers.ValidationError(
+                "Envía solo 'horario_lista_id' o solo 'por_cuenta_propia: true', no ambos."
+            )
+        if not tiene_horario and not cuenta_propia:
+            raise serializers.ValidationError(
+                "Debes indicar un 'horario_lista_id' válido o 'por_cuenta_propia: true'."
+            )
+        return attrs
