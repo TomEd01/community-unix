@@ -71,12 +71,14 @@ REST_FRAMEWORK = {
     # Activo la protección contra ataques de fuerza bruta y DDoS (Rate Limiting)
     'DEFAULT_THROTTLE_CLASSES': [
         'rest_framework.throttling.AnonRateThrottle',
-        'rest_framework.throttling.UserRateThrottle'
+        'rest_framework.throttling.UserRateThrottle',
+        'rest_framework.throttling.ScopedRateThrottle',
     ],
     # Limito las peticiones: 15 por minuto para usuarios no logueados y 60 para autenticados
     'DEFAULT_THROTTLE_RATES': {
         'anon': '15/minute',
-        'user': '60/minute'
+        'user': '60/minute',
+        'checkin_pin': '10/hour',
     }
 }
 
