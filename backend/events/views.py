@@ -1,13 +1,14 @@
 from django.db import transaction, IntegrityError
 from django.utils import timezone
 from rest_framework import status
+import hmac
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
 from django.db.models import Q, Count, Prefetch
 from rest_framework.response import Response
 
 from accounts.permissions import EsSuperAdmin
-from accounts.models import Usuario, Instructor, Alumno, Externo
+from accounts.models import Usuario, Instructor, Alumno, Externo, HorarioClase
 from .catalogos import LUGARES_ITC
 from .models import MacroEvento, Actividad, ActividadResponsable, ActividadExpositor, SolicitudExpositor, Notificacion, InvitacionExpositor, AsistenciaActividad, Folio, InscripcionMacro
 from .serializers import (
@@ -25,11 +26,28 @@ from .serializers import (
     DIFICULTADES_VALIDAS,
     CrearInvitacionExpositorSerializer,
     RevocarInvitacionExpositorSerializer,
+    InscribirActividadSerializer,
+    CambiarListaInscripcionSerializer,
+    CheckinPinSerializer,
+    CheckinGpsSerializer,
+    REGEX_PIN_6_DIGITOS
 )
 from .folios import (
     revocar_folios_actividades,
     revocar_folios_macro_evento,
     serializar_folio,
+    derivar_estado_inscripcion_macro,
+    obtener_o_crear_folio_actividad,
+    obtener_o_crear_folio_evento,
+)
+from .inscripciones import (
+    calcular_banderas_inscripcion_actividad,
+    evaluar_opciones_lista_actividad,
+    extraer_snapshot_academico,
+    extraer_snapshot_lista,
+    obtener_instructores_responsables_actividad,
+    obtener_vinculo_academico_activo,
+    serializar_lista_asignada,
 )
 from .niveles import (
     evaluar_elegibilidad_actividad,
@@ -57,6 +75,12 @@ from .permissions import (
     puede_gestionar_actividad,
     puede_ver_pin_actividad,
     EsInstructorOSuperAdmin,
+)
+from .asistencia_utils import (
+    MAX_INTENTOS_GPS,
+    MAX_INTENTOS_PIN,
+    calcular_distancia_haversine_m,
+    evaluar_ventana_checkin,
 )
 
 CONTENEDOR_GENERAL_TITULO = "Actividades Generales UNIX"
@@ -234,6 +258,24 @@ def validar_fechas_hija_en_rango_padre(macro_evento, tipo_db, fecha_inicio, fech
 
     return None
 
+def validar_pin_obligatorio_para_publicacion(tipo_db, estado_db, pin_valor):
+    """
+    DEC-045: Al crear o cambiar un Taller o Foro a 'publicada'/'en_curso',
+    es obligatorio contar con un PIN numérico de exactamente 6 dígitos.
+    """
+    if (tipo_db or '') == 'Curso':
+        return None
+    if estado_db in ('publicada', 'en_curso'):
+        if not isinstance(pin_valor, str) or not REGEX_PIN_6_DIGITOS.match(pin_valor):
+            return Response(
+                {
+                    "error": "Los Talleres y Foros requieren un PIN numérico de 6 dígitos para poder publicarse.",
+                    "codigo": "pin_requerido_para_publicar",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+    return None
+
 def serializar_actividad(act, usuario=None, incluir_pin=False, resumen_nivel=None):
     """Serializo la actividad y, si corresponde, incluyo datos del usuario o de la gestión administrativa."""
     inscritos = getattr(act, 'inscritos_actuales', None)
@@ -315,6 +357,7 @@ def serializar_actividad(act, usuario=None, incluir_pin=False, resumen_nivel=Non
         "xp_minimo_requerido": info_dificultad["xp_minimo_requerido"],
         "solo_lectura": act.estado in ['finalizada', 'cancelada'],
         "lugar": act.lugar,
+        "portada_url": act.portada_url,
         "latitud_actividad": act.latitud_actividad,
         "longitud_actividad": act.longitud_actividad,
         "radio_geocerca_m": act.radio_geocerca_m,
@@ -429,6 +472,7 @@ def serializar_macro_evento(ev, subeventos_filtrados=None, usuario=None, incluir
         "titulo": ev.titulo,
         "descripcion": ev.descripcion,
         "lugar": ev.lugar,
+        "portada_url": ev.portada_url,
         "estado": ev.estado,
         "dificultad": info_dificultad["dificultad"],
         "dificultad_etiqueta": info_dificultad["dificultad_etiqueta"],
@@ -442,11 +486,15 @@ def serializar_macro_evento(ev, subeventos_filtrados=None, usuario=None, incluir
 
     if usuario is not None:
         # Evalúo el acceso al macroevento con el mismo resumen de nivel que usé para sus subeventos.
-        ya_inscrito = ev.inscritos.filter(usuario_id=usuario.id).exclude(estado='cancelada').exists()
+        mi_insc = ev.inscritos.filter(usuario_id=usuario.id).exclude(estado='cancelada').first()
+        ya_inscrito = mi_insc is not None
         puede_inscribirse, motivo_bloqueo = evaluar_elegibilidad_macro_evento(
             ev, usuario, resumen_nivel=nivel_usr, ya_inscrito=ya_inscrito
         )
         data["ya_inscrito"] = ya_inscrito
+        data["mi_estado_inscripcion"] = (
+            derivar_estado_inscripcion_macro(mi_insc, ev) if mi_insc is not None else None
+        )
         data["puede_inscribirse"] = puede_inscribirse
         data["motivo_bloqueo"] = motivo_bloqueo
 
@@ -858,6 +906,12 @@ def _ejecutar_auto_aprobacion_invitacion(invitacion, actividad, user, safe_data)
         status=status.HTTP_201_CREATED,
     )
 
+def _externo_tiene_acceso_catalogo(user):
+    if user.is_superuser or (user.rol or '').capitalize() != 'Externo':
+        return True
+    estado_ext = user.externo.estado_integracion if hasattr(user, 'externo') else 'en_espera_asignacion'
+    return estado_ext in ESTADOS_EXTERNO_CON_CATALOGO
+
 # Catálogo de sedes y buscador de encargados (solo profesores)
 class SuperAdminCatalogosEventoView(APIView):
     permission_classes = [IsAuthenticated, EsSuperAdmin]
@@ -964,6 +1018,7 @@ class SuperAdminMacroEventosView(APIView):
                 titulo=safe_data['titulo'].strip(),
                 descripcion=safe_data.get('descripcion', '').strip(),
                 lugar=(safe_data.get('lugar') or '').strip() or None,
+                portada_url=safe_data.get('portada_url'),
                 estado=safe_data.get('estado', 'borrador'),
                 dificultad=safe_data.get('dificultad', 'basico'),
                 fecha_inicio=safe_data.get('fecha_inicio'),
@@ -994,11 +1049,18 @@ class SuperAdminMacroEventosView(APIView):
 
                 cupo_final = None if sub.get('cupo_ilimitado') else sub.get('cupo_maximo', 30)
 
+                pin_sub = None if tipo_sub == 'Curso' else sub.get('pin_asistencia')
+                err_pin = validar_pin_obligatorio_para_publicacion(tipo_sub, estado_sub, pin_sub)
+                if err_pin is not None:
+                    transaction.set_rollback(True)
+                    return err_pin
+
                 act = Actividad.objects.create(
                     macro_evento=nuevo_evento,
                     titulo=sub['titulo'].strip(),
                     descripcion=sub.get('descripcion', '').strip(),
                     tipo=tipo_sub,
+                    pin_asistencia=pin_sub,
                     estado=estado_sub,
                     # DEC-029: dificultad propia por actividad hija, sin herencia forzada del padre
                     dificultad=sub.get('dificultad', 'basico'),
@@ -1006,13 +1068,13 @@ class SuperAdminMacroEventosView(APIView):
                     fecha_inicio=fecha_inicio_sub,
                     fecha_fin=geo['fecha_fin'],
                     lugar=geo['lugar'],
+                    portada_url=sub.get('portada_url'),
                     latitud_actividad=geo['latitud_actividad'],
                     longitud_actividad=geo['longitud_actividad'],
                     radio_geocerca_m=geo['radio_geocerca_m'],
                     instructor=instructor_obj,
                     instructor_respaldo=respaldo_obj,
                     puntos_xp=sub.get('puntos_xp', 10),
-                    pin_asistencia=sub.get('pin_asistencia'),
                     contenido_bloques=sub.get('contenido_bloques', []),
                     creado_por=request.user,
                 )
@@ -1096,6 +1158,8 @@ class SuperAdminMacroEventoDetailView(APIView):
             )
 
         if 'fecha_inicio' in safe_data or 'fecha_fin' in safe_data:
+            if 'portada_url' in safe_data:
+                evento.portada_url = safe_data['portada_url']
             hijas_fuera = []
             for act in evento.actividades.exclude(estado='cancelada'):
                 if nueva_inicio and act.fecha_inicio and act.fecha_inicio < nueva_inicio:
@@ -1397,12 +1461,19 @@ class SuperAdminActividadesView(APIView):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
+        estado_inicial_act = safe_data.get('estado', 'borrador')
+        pin_inicial_act = None if tipo_db == 'Curso' else safe_data.get('pin_asistencia')
+        err_pin = validar_pin_obligatorio_para_publicacion(tipo_db, estado_inicial_act, pin_inicial_act)
+        if err_pin is not None:
+            return err_pin
+
         with transaction.atomic():
             nueva_act = Actividad.objects.create(
                 macro_evento=macro_evento,
                 titulo=safe_data['titulo'].strip(),
                 descripcion=safe_data.get('descripcion', '').strip(),
                 tipo=tipo_db,
+                pin_asistencia=pin_inicial_act,
                 estado=safe_data.get('estado', 'borrador'),
                 # DEC-029: dificultad propia por actividad, sin herencia del padre
                 dificultad=safe_data.get('dificultad', 'basico'),
@@ -1410,13 +1481,13 @@ class SuperAdminActividadesView(APIView):
                 fecha_inicio=safe_data.get('fecha_inicio'),
                 fecha_fin=geo['fecha_fin'],
                 lugar=geo['lugar'],
+                portada_url=safe_data.get('portada_url'),
                 latitud_actividad=geo['latitud_actividad'],
                 longitud_actividad=geo['longitud_actividad'],
                 radio_geocerca_m=geo['radio_geocerca_m'],
                 instructor=instructor_obj,
                 instructor_respaldo=respaldo_obj,
                 puntos_xp=safe_data.get('puntos_xp', 10),
-                pin_asistencia=safe_data.get('pin_asistencia'),
                 contenido_bloques=safe_data.get('contenido_bloques', []),
                 creado_por=request.user,
             )
@@ -1520,10 +1591,13 @@ class SuperAdminActividadDetailView(APIView):
             actividad.pin_asistencia = safe_data['pin_asistencia']
         if 'contenido_bloques' in safe_data:
             actividad.contenido_bloques = safe_data['contenido_bloques']
+        if 'portada_url' in safe_data:
+            actividad.portada_url = safe_data['portada_url']
 
         # Reglas de lugar y fecha_fin (forzar "En línea" y sin fecha_fin si es Curso)
         if tipo_final == 'Curso':
             actividad.lugar = "En línea"
+            actividad.pin_asistencia = None
             actividad.latitud_actividad = None
             actividad.longitud_actividad = None
             actividad.radio_geocerca_m = 50
@@ -1554,6 +1628,12 @@ class SuperAdminActividadDetailView(APIView):
                 {"error": error_rango, "codigo": "fecha_hija_fuera_de_rango"},
                 status=status.HTTP_400_BAD_REQUEST
             )
+
+        err_pin = validar_pin_obligatorio_para_publicacion(
+            tipo_final, estado_final, actividad.pin_asistencia
+        )
+        if err_pin is not None:
+            return err_pin
 
         actividad.instructor = instructor_obj
         actividad.instructor_respaldo = respaldo_obj
@@ -2802,4 +2882,932 @@ class VerificarFolioView(APIView):
         return Response(
             serializar_folio(folio, incluir_miembro=True),
             status=status.HTTP_200_OK,
+        )
+
+class InscribirMacroEventoView(APIView):
+    """BE-06: Inscripción directa a un Evento Padre Publicado y emisión de folio UNIX-EV."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, macro_evento_id):
+        user = request.user
+        if not _externo_tiene_acceso_catalogo(user):
+            return Response(
+                {
+                    "error": "Tu perfil externo aún no tiene acceso al catálogo general para inscribirse a eventos.",
+                    "codigo": "externo_sin_acceso_catalogo",
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        ahora = timezone.now()
+        with transaction.atomic():
+            evento = MacroEvento.objects.select_for_update().filter(id=macro_evento_id).first()
+            if evento is None:
+                return Response({"error": "El evento no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+            if evento.titulo == CONTENEDOR_GENERAL_TITULO:
+                return Response(
+                    {"error": "No es posible inscribirse al contenedor de actividades independientes."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            inscripcion_prev = InscripcionMacro.objects.select_for_update().filter(
+                usuario=user, macro_evento=evento
+            ).first()
+            if inscripcion_prev is not None and inscripcion_prev.estado != 'cancelada':
+                return Response(
+                    {
+                        "error": "Ya estás inscrito en este evento.",
+                        "codigo": "ya_inscrito_evento",
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+
+            puede_inscribirse, motivo_bloqueo = evaluar_elegibilidad_macro_evento(
+                evento, user, ya_inscrito=False
+            )
+            if not puede_inscribirse:
+                return Response(
+                    {"error": motivo_bloqueo, "codigo": "evento_no_disponible_inscripcion"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            estado_inicial = (
+                'participando'
+                if evento.fecha_inicio and ahora >= evento.fecha_inicio
+                else 'reservada'
+            )
+
+            if inscripcion_prev is not None:
+                inscripcion_prev.estado = estado_inicial
+                inscripcion_prev.inscrito_at = ahora
+                inscripcion_prev.save(update_fields=['estado', 'inscrito_at'])
+                inscripcion = inscripcion_prev
+            else:
+                inscripcion = InscripcionMacro.objects.create(
+                    usuario=user,
+                    macro_evento=evento,
+                    estado=estado_inicial,
+                )
+
+            folio, _ = obtener_o_crear_folio_evento(user, evento, emitido_por=user)
+
+        return Response(
+            {
+                "mensaje": f"Te inscribiste correctamente al evento '{evento.titulo}'.",
+                "inscripcion_id": str(inscripcion.id),
+                "macro_evento_id": str(evento.id),
+                "estado": inscripcion.estado,
+                "inscrito_at": inscripcion.inscrito_at,
+                "folio": serializar_folio(folio, inscripcion_macro=inscripcion, ahora=ahora),
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class OpcionesListaActividadView(APIView):
+    """BE-06 / DEC-042: Indica qué regla de selector de listas aplica antes de reservar."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, actividad_id):
+        user = request.user
+        if not _externo_tiene_acceso_catalogo(user):
+            return Response(
+                {
+                    "error": "Tu perfil externo aún no tiene acceso al catálogo general.",
+                    "codigo": "externo_sin_acceso_catalogo",
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        actividad = (
+            Actividad.objects.select_related('macro_evento', 'instructor__usuario', 'instructor_respaldo__usuario')
+            .filter(id=actividad_id)
+            .first()
+        )
+        if actividad is None:
+            return Response({"error": "La actividad no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+        return Response(evaluar_opciones_lista_actividad(actividad, user), status=status.HTTP_200_OK)
+
+
+class InscribirActividadView(APIView):
+    """
+    BE-06: Inscripción atómica a Curso, Taller o Foro con:
+    - Lock de concurrencia en cupo (`select_for_update`),
+    - Auto-inscripción al Evento Padre Publicado (`DEC-042`),
+    - Fotografía histórica académica sin modificar `accounts_vinculoalumno`,
+    - Re-reserva sin DELETE reutilizando la misma fila y el mismo folio estable.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, actividad_id):
+        user = request.user
+        if not _externo_tiene_acceso_catalogo(user):
+            return Response(
+                {
+                    "error": "Tu perfil externo aún no tiene acceso al catálogo general para inscribirse.",
+                    "codigo": "externo_sin_acceso_catalogo",
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        serializer = InscribirActividadSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        safe_data = serializer.validated_data
+
+        act_ref = Actividad.objects.only('id', 'macro_evento_id').filter(id=actividad_id).first()
+        if act_ref is None:
+            return Response({"error": "La actividad no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+        ahora = timezone.now()
+        with transaction.atomic():
+            # Orden fijo de locks (MacroEvento -> Actividad) para evitar deadlocks y outer joins en FOR UPDATE
+            macro_evento = MacroEvento.objects.select_for_update().get(id=act_ref.macro_evento_id)
+            actividad = Actividad.objects.select_for_update().get(id=actividad_id)
+            actividad.macro_evento = macro_evento
+
+            es_subevento = macro_evento.titulo != CONTENEDOR_GENERAL_TITULO
+            if es_subevento:
+                if macro_evento.estado != 'publicado':
+                    return Response(
+                        {
+                            "error": "El Evento Padre debe estar publicado para inscribirse a sus actividades.",
+                            "codigo": "evento_padre_no_publicado",
+                        },
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                if macro_evento.fecha_fin and ahora > macro_evento.fecha_fin:
+                    return Response(
+                        {
+                            "error": "La fecha límite del Evento Padre ya venció.",
+                            "codigo": "evento_padre_vencido",
+                        },
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
+            if actividad.asistencia_cerrada_at is not None:
+                return Response(
+                    {
+                        "error": "La lista de esta actividad ya fue cerrada y no admite inscripciones.",
+                        "codigo": "actividad_cerrada",
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            asistencia_prev = AsistenciaActividad.objects.select_for_update().filter(
+                usuario=user, actividad=actividad
+            ).first()
+            if asistencia_prev is not None and asistencia_prev.estado != 'cancelada':
+                return Response(
+                    {
+                        "error": "Ya estás inscrito en esta actividad.",
+                        "codigo": "ya_inscrito_actividad",
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+
+            if actividad.estado == 'en_curso':
+                return Response(
+                    {
+                        "error": "Esta actividad ya se encuentra en curso y no admite nuevas inscripciones.",
+                        "codigo": "actividad_en_curso",
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            if not actividad_es_visible_para_turno(actividad, user) and not es_responsable_de_actividad(user, actividad):
+                return Response(
+                    {
+                        "error": "Esta actividad no corresponde a tu turno configurado.",
+                        "codigo": "fuera_de_turno_alumno",
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            inscritos_actuales = AsistenciaActividad.objects.filter(
+                actividad=actividad
+            ).exclude(estado='cancelada').count()
+
+            puede_inscribirse, motivo_bloqueo, bloqueado_por_dificultad = evaluar_elegibilidad_actividad_detallada(
+                actividad,
+                user,
+                inscritos_actuales=inscritos_actuales,
+                ya_inscrito=False,
+            )
+            if not puede_inscribirse:
+                if bloqueado_por_dificultad:
+                    return Response(
+                        {"error": motivo_bloqueo, "codigo": "bloqueado_por_dificultad"},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
+                if actividad.cupo_maximo is not None and inscritos_actuales >= actividad.cupo_maximo:
+                    return Response(
+                        {"error": motivo_bloqueo, "codigo": "cupo_lleno"},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+                return Response(
+                    {"error": motivo_bloqueo, "codigo": "inscripcion_no_permitida"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            # Fotografía histórica académica (sin tocar accounts_vinculoalumno)
+            horario_academico = obtener_vinculo_academico_activo(user)
+            snap_academico = extraer_snapshot_academico(horario_academico)
+
+            # Resolución de lista operativa según las 3 reglas de DEC-042
+            opciones_info = evaluar_opciones_lista_actividad(actividad, user)
+            modo_lista = opciones_info["modo"]
+
+            if modo_lista == "automatico_mi_clase":
+                snap_lista = extraer_snapshot_lista(horario_academico, por_cuenta_propia=False)
+            elif modo_lista == "lista_general_directa":
+                snap_lista = extraer_snapshot_lista(None, por_cuenta_propia=True)
+            else:
+                # Regla 2: exigir horario válido de un responsable de esta actividad o por_cuenta_propia=True
+                horario_id_sol = safe_data.get('horario_lista_id')
+                por_cuenta = bool(safe_data.get('por_cuenta_propia'))
+                if horario_id_sol is None and not por_cuenta:
+                    return Response(
+                        {
+                            "error": "Debes elegir un horario de un instructor responsable o marcar 'por_cuenta_propia: true'.",
+                            "codigo": "seleccion_lista_requerida",
+                        },
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                if por_cuenta:
+                    snap_lista = extraer_snapshot_lista(None, por_cuenta_propia=True)
+                else:
+                    instructores_resp_ids = obtener_instructores_responsables_actividad(actividad)
+                    hc_elegido = (
+                        HorarioClase.objects.select_related('instructor__usuario')
+                        .filter(id=horario_id_sol, instructor_id__in=instructores_resp_ids)
+                        .first()
+                    )
+                    if hc_elegido is None:
+                        return Response(
+                            {
+                                "error": "El horario seleccionado no pertenece a ningún instructor responsable de esta actividad.",
+                                "codigo": "horario_no_pertenece_a_actividad",
+                            },
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+                    snap_lista = extraer_snapshot_lista(hc_elegido, por_cuenta_propia=False)
+
+            # Auto-inscripción al Evento Padre si la actividad es hija de un evento real (DEC-042)
+            auto_inscrito_padre = False
+            folio_evento_data = None
+            if es_subevento:
+                insc_padre = InscripcionMacro.objects.select_for_update().filter(
+                    usuario=user, macro_evento=macro_evento
+                ).first()
+                estado_padre_ini = (
+                    'participando'
+                    if macro_evento.fecha_inicio and ahora >= macro_evento.fecha_inicio
+                    else 'reservada'
+                )
+                if insc_padre is None:
+                    insc_padre = InscripcionMacro.objects.create(
+                        usuario=user,
+                        macro_evento=macro_evento,
+                        estado=estado_padre_ini,
+                    )
+                    auto_inscrito_padre = True
+                elif insc_padre.estado == 'cancelada':
+                    insc_padre.estado = estado_padre_ini
+                    insc_padre.inscrito_at = ahora
+                    insc_padre.save(update_fields=['estado', 'inscrito_at'])
+                    auto_inscrito_padre = True
+
+                folio_ev, _ = obtener_o_crear_folio_evento(user, macro_evento, emitido_por=user)
+                folio_evento_data = serializar_folio(folio_ev, inscripcion_macro=insc_padre, ahora=ahora)
+
+            # Alta o reactivación (re-reserva sin DELETE)
+            estado_act_ini = 'cursando' if actividad.tipo == 'Curso' else 'por_asistir'
+            if asistencia_prev is not None:
+                asistencia_prev.estado = estado_act_ini
+                asistencia_prev.cancelada_at = None
+                asistencia_prev.metodo = 'inscripcion'
+                for campo, valor in {**snap_academico, **snap_lista}.items():
+                    setattr(asistencia_prev, campo, valor)
+                asistencia_prev.save()
+                asistencia = asistencia_prev
+                re_reservada = True
+            else:
+                asistencia = AsistenciaActividad.objects.create(
+                    usuario=user,
+                    actividad=actividad,
+                    metodo='inscripcion',
+                    estado=estado_act_ini,
+                    **snap_academico,
+                    **snap_lista,
+                )
+                re_reservada = False
+
+            folio_act, _ = obtener_o_crear_folio_actividad(user, actividad, emitido_por=user)
+
+        return Response(
+            {
+                "mensaje": f"Te inscribiste correctamente a '{actividad.titulo}'.",
+                "asistencia_id": str(asistencia.id),
+                "actividad_id": str(actividad.id),
+                "estado": asistencia.estado,
+                "re_reservada": re_reservada,
+                "modo_lista": modo_lista,
+                "por_cuenta_propia": asistencia.por_cuenta_propia,
+                "lista_asignada": serializar_lista_asignada(asistencia),
+                "auto_inscrito_evento_padre": auto_inscrito_padre,
+                "folio": serializar_folio(folio_act, asistencia=asistencia, ahora=ahora),
+                "folio_evento_padre": folio_evento_data,
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+class CambiarListaInscripcionView(APIView):
+    """
+    DEC-045: Acción «Cambiar horario / lista» antes de fecha_inicio en Talleres y Foros.
+    Actualiza únicamente la lista operativa sin soltar cupo, sin cambiar folio y sin tocar Mis clases.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def patch(self, request, actividad_id):
+        serializer = CambiarListaInscripcionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        safe_data = serializer.validated_data
+
+        ahora = timezone.now()
+        with transaction.atomic():
+            actividad = Actividad.objects.select_related('macro_evento').filter(id=actividad_id).first()
+            if actividad is None:
+                return Response({"error": "La actividad no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+            if actividad.tipo == 'Curso':
+                return Response(
+                    {
+                        "error": "Los cursos asíncronos no manejan cambio de horario o lista presencial.",
+                        "codigo": "curso_sin_lista_presencial",
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            asistencia = AsistenciaActividad.objects.select_for_update().filter(
+                usuario=request.user, actividad=actividad
+            ).first()
+            if asistencia is None or asistencia.estado == 'cancelada':
+                return Response(
+                    {
+                        "error": "No tienes una inscripción activa en esta actividad.",
+                        "codigo": "inscripcion_no_encontrada",
+                    },
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+
+            # Candado temporal estricto con reloj de servidor (America/Cancun)
+            if (
+                asistencia.estado != 'por_asistir'
+                or actividad.estado != 'publicada'
+                or actividad.asistencia_cerrada_at is not None
+                or (actividad.fecha_inicio is not None and ahora >= actividad.fecha_inicio)
+            ):
+                return Response(
+                    {
+                        "error": "No puedes cambiar de horario o lista una vez iniciada la actividad.",
+                        "codigo": "cambio_lista_bloqueado_tras_inicio",
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            if safe_data.get('por_cuenta_propia'):
+                snap_lista = extraer_snapshot_lista(None, por_cuenta_propia=True)
+            else:
+                instructores_resp_ids = obtener_instructores_responsables_actividad(actividad)
+                hc_elegido = (
+                    HorarioClase.objects.select_related('instructor__usuario')
+                    .filter(id=safe_data['horario_lista_id'], instructor_id__in=instructores_resp_ids)
+                    .first()
+                )
+                if hc_elegido is None:
+                    return Response(
+                        {
+                            "error": "El horario seleccionado no pertenece a ningún instructor responsable de esta actividad.",
+                            "codigo": "horario_no_pertenece_a_actividad",
+                        },
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                snap_lista = extraer_snapshot_lista(hc_elegido, por_cuenta_propia=False)
+
+            for campo, valor in snap_lista.items():
+                setattr(asistencia, campo, valor)
+            asistencia.save(update_fields=list(snap_lista.keys()))
+
+            folio = Folio.objects.filter(usuario=request.user, actividad=actividad).first()
+
+        return Response(
+            {
+                "mensaje": "Tu horario/lista fue actualizado sin perder tu lugar ni cambiar tu folio.",
+                "asistencia_id": str(asistencia.id),
+                "actividad_id": str(actividad.id),
+                "por_cuenta_propia": asistencia.por_cuenta_propia,
+                "lista_asignada": serializar_lista_asignada(asistencia),
+                "folio_codigo": folio.codigo if folio else None,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class CancelarInscripcionActividadView(APIView):
+    """
+    BE-06 / FR-063 / FR-109: Cancela reservación en Taller o Foro antes de fecha_inicio.
+    Sin DELETE, sin penalización, sin revocar folio y conservando la inscripción al Evento Padre.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, actividad_id):
+        ahora = timezone.now()
+        with transaction.atomic():
+            actividad = Actividad.objects.select_related('macro_evento').filter(id=actividad_id).first()
+            if actividad is None:
+                return Response({"error": "La actividad no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+            if actividad.tipo == 'Curso':
+                return Response(
+                    {
+                        "error": "Los cursos no pueden ser cancelados por el alumno una vez iniciados.",
+                        "codigo": "curso_no_cancelable_por_alumno",
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            asistencia = AsistenciaActividad.objects.select_for_update().filter(
+                usuario=request.user, actividad=actividad
+            ).first()
+            if asistencia is None or asistencia.estado == 'cancelada':
+                return Response(
+                    {
+                        "error": "No tienes una reservación activa en esta actividad.",
+                        "codigo": "inscripcion_no_encontrada",
+                    },
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+
+            if (
+                asistencia.estado != 'por_asistir'
+                or actividad.asistencia_cerrada_at is not None
+                or (actividad.fecha_inicio is not None and ahora >= actividad.fecha_inicio)
+            ):
+                return Response(
+                    {
+                        "error": "Ya no es posible cancelar tu reservación porque la actividad ya comenzó.",
+                        "codigo": "cancelacion_bloqueada_tras_inicio",
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            asistencia.estado = 'cancelada'
+            asistencia.cancelada_at = ahora
+            asistencia.save(update_fields=['estado', 'cancelada_at'])
+
+            es_subevento = bool(
+                actividad.macro_evento and actividad.macro_evento.titulo != CONTENEDOR_GENERAL_TITULO
+            )
+            conserva_evento_padre = (
+                es_subevento
+                and InscripcionMacro.objects.filter(
+                    usuario=request.user,
+                    macro_evento=actividad.macro_evento,
+                ).exclude(estado='cancelada').exists()
+            )
+
+        return Response(
+            {
+                "mensaje": f"Tu reservación en '{actividad.titulo}' fue cancelada sin penalización.",
+                "asistencia_id": str(asistencia.id),
+                "actividad_id": str(actividad.id),
+                "estado": asistencia.estado,
+                "cancelada_at": asistencia.cancelada_at,
+                "inscripcion_evento_padre_activa": conserva_evento_padre,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class MisInscripcionesView(APIView):
+    """BE-06: Lista las inscripciones del usuario autenticado (eventos padre y actividades) con banderas UI."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        user = request.user
+        incluir_canceladas = (request.query_params.get('incluir_canceladas') or '').strip().lower() == 'true'
+        ahora = timezone.now()
+
+        eventos_qs = InscripcionMacro.objects.filter(usuario=user).select_related('macro_evento').order_by('-inscrito_at')
+        actividades_qs = (
+            AsistenciaActividad.objects.filter(usuario=user)
+            .select_related('actividad__macro_evento', 'horario_lista', 'instructor_lista')
+            .order_by('-created_at')
+        )
+        if not incluir_canceladas:
+            eventos_qs = eventos_qs.exclude(estado='cancelada')
+            actividades_qs = actividades_qs.exclude(estado='cancelada')
+
+        eventos_list = list(eventos_qs)
+        actividades_list = list(actividades_qs)
+
+        folios_usuario = list(
+            Folio.objects.filter(usuario=user).select_related('actividad__macro_evento', 'macro_evento')
+        )
+        folios_por_evento = {f.macro_evento_id: f for f in folios_usuario if f.macro_evento_id}
+        folios_por_actividad = {f.actividad_id: f for f in folios_usuario if f.actividad_id}
+
+        eventos_data = []
+        for insc in eventos_list:
+            ev = insc.macro_evento
+            estado_derivado = derivar_estado_inscripcion_macro(insc, ev, ahora=ahora)
+            folio_ev = folios_por_evento.get(ev.id)
+            eventos_data.append({
+                "inscripcion_id": str(insc.id),
+                "macro_evento_id": str(ev.id),
+                "titulo": ev.titulo,
+                "lugar": ev.lugar,
+                "portada_url": ev.portada_url,
+                "estado_evento": ev.estado,
+                "estado_inscripcion": estado_derivado,
+                "fecha_inicio": ev.fecha_inicio,
+                "fecha_fin": ev.fecha_fin,
+                "inscrito_at": insc.inscrito_at,
+                "folio": (
+                    serializar_folio(folio_ev, inscripcion_macro=insc, ahora=ahora)
+                    if folio_ev
+                    else None
+                ),
+            })
+
+        actividades_data = []
+        for asist in actividades_list:
+            act = asist.actividad
+            es_subevento = bool(act.macro_evento and act.macro_evento.titulo != CONTENEDOR_GENERAL_TITULO)
+            folio_act = folios_por_actividad.get(act.id)
+            banderas = calcular_banderas_inscripcion_actividad(asist, act, ahora=ahora)
+            actividades_data.append({
+                "asistencia_id": str(asist.id),
+                "actividad_id": str(act.id),
+                "macro_evento_id": str(act.macro_evento_id) if es_subevento else None,
+                "macro_evento_titulo": act.macro_evento.titulo if es_subevento else None,
+                "titulo": act.titulo,
+                "tipo": tipo_para_frontend(act.tipo),
+                "estado_actividad": estado_actividad_para_frontend(act.estado),
+                "estado_inscripcion": asist.estado,
+                "portada_url": act.portada_url,
+                "lugar": act.lugar,
+                "fecha_inicio": act.fecha_inicio,
+                "fecha_fin": act.fecha_fin,
+                "puntos_xp": act.puntos_xp,
+                "por_cuenta_propia": asist.por_cuenta_propia,
+                "lista_asignada": serializar_lista_asignada(asist),
+                "cancelada_at": asist.cancelada_at,
+                "folio": (
+                    serializar_folio(folio_act, asistencia=asist, ahora=ahora)
+                    if folio_act
+                    else None
+                ),
+                **banderas,
+            })
+
+        return Response(
+            {
+                "eventos": eventos_data,
+                "actividades": actividades_data,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+class CheckinPinView(APIView):
+    """
+    BE-08 Paso 1: Valida PIN de 6 dígitos en ventana de 15 min (America/Cancun),
+    con ScopedRateThrottle ('checkin_pin') y máximo 3 intentos persistentes separados del GPS.
+    """
+    permission_classes = [IsAuthenticated]
+    throttle_scope = 'checkin_pin'
+
+    def post(self, request, actividad_id):
+        serializer = CheckinPinSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        pin_recibido = serializer.validated_data['pin']
+
+        ahora = timezone.now()
+        with transaction.atomic():
+            actividad = Actividad.objects.select_related('macro_evento').filter(id=actividad_id).first()
+            if actividad is None:
+                return Response({"error": "La actividad no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+            if actividad.tipo == 'Curso':
+                return Response(
+                    {
+                        "error": "Los cursos asíncronos no utilizan check-in presencial con PIN.",
+                        "codigo": "curso_sin_checkin_presencial",
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            asistencia = AsistenciaActividad.objects.select_for_update().filter(
+                usuario=request.user, actividad=actividad
+            ).first()
+            if asistencia is None or asistencia.estado == 'cancelada':
+                return Response(
+                    {
+                        "error": "No tienes una inscripción activa en esta actividad.",
+                        "codigo": "inscripcion_no_encontrada",
+                    },
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+
+            if asistencia.estado == 'asistido':
+                return Response(
+                    {
+                        "mensaje": "Tu asistencia ya fue confirmada previamente.",
+                        "pin_validado": True,
+                        "pin_ya_validado": True,
+                        "asistencia_confirmada": True,
+                        "intentos_pin": asistencia.intentos_pin,
+                        "intentos_pin_restantes": max(MAX_INTENTOS_PIN - asistencia.intentos_pin, 0),
+                        "intentos_gps": asistencia.intentos_gps,
+                        "intentos_gps_restantes": max(MAX_INTENTOS_GPS - asistencia.intentos_gps, 0),
+                    },
+                    status=status.HTTP_200_OK,
+                )
+
+            if asistencia.estado != 'por_asistir':
+                return Response(
+                    {
+                        "error": f"No puedes hacer check-in con estado '{asistencia.estado}'.",
+                        "codigo": "checkin_no_disponible",
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            ventana_ok, cod_ventana, msg_ventana = evaluar_ventana_checkin(actividad, ahora=ahora)
+            if not ventana_ok:
+                return Response(
+                    {"error": msg_ventana, "codigo": cod_ventana},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            if asistencia.pin_validado_at is not None:
+                return Response(
+                    {
+                        "mensaje": "Tu PIN ya fue validado. Continúa con la validación de ubicación GPS.",
+                        "pin_validado": True,
+                        "pin_ya_validado": True,
+                        "pin_validado_at": asistencia.pin_validado_at,
+                        "intentos_pin": asistencia.intentos_pin,
+                        "intentos_pin_restantes": max(MAX_INTENTOS_PIN - asistencia.intentos_pin, 0),
+                        "intentos_gps": asistencia.intentos_gps,
+                        "intentos_gps_restantes": max(MAX_INTENTOS_GPS - asistencia.intentos_gps, 0),
+                        "siguiente_paso": "validar_gps",
+                    },
+                    status=status.HTTP_200_OK,
+                )
+
+            if asistencia.intentos_pin >= MAX_INTENTOS_PIN:
+                return Response(
+                    {
+                        "error": "Agotaste los 3 intentos de PIN. Tu asistencia queda sujeta a revisión manual dentro de las 24 horas posteriores al evento.",
+                        "codigo": "intentos_pin_agotados",
+                        "intentos_pin": asistencia.intentos_pin,
+                        "intentos_pin_restantes": 0,
+                        "bloqueado_por_intentos": True,
+                        "pasa_a_revision_manual": True,
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            pin_esperado = (actividad.pin_asistencia or '').strip()
+            if not pin_esperado or not hmac.compare_digest(pin_recibido, pin_esperado):
+                asistencia.intentos_pin = min(asistencia.intentos_pin + 1, MAX_INTENTOS_PIN)
+                asistencia.save(update_fields=['intentos_pin'])
+                restantes = max(MAX_INTENTOS_PIN - asistencia.intentos_pin, 0)
+                bloqueado = asistencia.intentos_pin >= MAX_INTENTOS_PIN
+                return Response(
+                    {
+                        "error": (
+                            "PIN incorrecto. Agotaste tus 3 intentos; solicita revisión manual dentro de +24 h."
+                            if bloqueado
+                            else f"PIN incorrecto. Te quedan {restantes} intento(s)."
+                        ),
+                        "codigo": "pin_incorrecto",
+                        "intentos_pin": asistencia.intentos_pin,
+                        "intentos_pin_restantes": restantes,
+                        "bloqueado_por_intentos": bloqueado,
+                        "pasa_a_revision_manual": bloqueado,
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            asistencia.pin_validado_at = ahora
+            asistencia.save(update_fields=['pin_validado_at'])
+
+        return Response(
+            {
+                "mensaje": "PIN validado correctamente. Procede a verificar tu ubicación GPS.",
+                "pin_validado": True,
+                "pin_ya_validado": False,
+                "pin_validado_at": asistencia.pin_validado_at,
+                "intentos_pin": asistencia.intentos_pin,
+                "intentos_pin_restantes": max(MAX_INTENTOS_PIN - asistencia.intentos_pin, 0),
+                "intentos_gps": asistencia.intentos_gps,
+                "intentos_gps_restantes": max(MAX_INTENTOS_GPS - asistencia.intentos_gps, 0),
+                "siguiente_paso": "validar_gps",
+            },
+            status=status.HTTP_200_OK,
+        )
+
+class CheckinGpsView(APIView):
+    """
+    BE-08 Paso 2: Valida geocerca Haversine con hasta 3 intentos GPS (1 automático + 2 manuales).
+    DEC-042: Si faltan coordenadas o son nulas/inválidas, responde 400 SIN descontar intento GPS.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, actividad_id):
+        # Validación previa de coordenadas: jamás incrementa intentos_gps si el payload es inválido
+        serializer = CheckinGpsSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(
+                {
+                    "error": "No se recibieron coordenadas GPS válidas (latitud y longitud). No se descontó ningún intento.",
+                    "codigo": "coordenadas_requeridas",
+                    "detalles": serializer.errors,
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        lat_alumno = serializer.validated_data['latitud']
+        lon_alumno = serializer.validated_data['longitud']
+        ahora = timezone.now()
+
+        with transaction.atomic():
+            actividad = Actividad.objects.select_related('macro_evento').filter(id=actividad_id).first()
+            if actividad is None:
+                return Response({"error": "La actividad no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+            if actividad.tipo == 'Curso':
+                return Response(
+                    {
+                        "error": "Los cursos asíncronos no utilizan check-in presencial por GPS.",
+                        "codigo": "curso_sin_checkin_presencial",
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            if actividad.latitud_actividad is None or actividad.longitud_actividad is None:
+                return Response(
+                    {
+                        "error": "Esta actividad no tiene coordenadas de sede configuradas para validación GPS.",
+                        "codigo": "geocerca_no_configurada",
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            asistencia = AsistenciaActividad.objects.select_for_update().filter(
+                usuario=request.user, actividad=actividad
+            ).first()
+            if asistencia is None or asistencia.estado == 'cancelada':
+                return Response(
+                    {
+                        "error": "No tienes una inscripción activa en esta actividad.",
+                        "codigo": "inscripcion_no_encontrada",
+                    },
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+
+            radio_m = actividad.radio_geocerca_m or 50
+
+            if asistencia.estado == 'asistido' and asistencia.gps_validado_at is not None:
+                return Response(
+                    {
+                        "mensaje": "Tu asistencia ya fue confirmada previamente.",
+                        "asistencia_confirmada": True,
+                        "ya_confirmada": True,
+                        "estado": asistencia.estado,
+                        "metodo": asistencia.metodo,
+                        "distancia_metros": asistencia.distancia_metros,
+                        "radio_geocerca_m": radio_m,
+                        "intentos_gps": asistencia.intentos_gps,
+                        "intentos_gps_restantes": max(MAX_INTENTOS_GPS - asistencia.intentos_gps, 0),
+                        "asistio_at": asistencia.asistio_at,
+                    },
+                    status=status.HTTP_200_OK,
+                )
+
+            ventana_ok, cod_ventana, msg_ventana = evaluar_ventana_checkin(actividad, ahora=ahora)
+            if not ventana_ok:
+                return Response(
+                    {"error": msg_ventana, "codigo": cod_ventana},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            if asistencia.pin_validado_at is None:
+                return Response(
+                    {
+                        "error": "Primero debes validar el PIN de asistencia antes de enviar tu ubicación GPS.",
+                        "codigo": "pin_no_validado",
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            if asistencia.estado != 'por_asistir':
+                return Response(
+                    {
+                        "error": f"No puedes confirmar asistencia con estado '{asistencia.estado}'.",
+                        "codigo": "checkin_no_disponible",
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            if asistencia.intentos_gps >= MAX_INTENTOS_GPS:
+                return Response(
+                    {
+                        "error": "Agotaste los 3 intentos de geolocalización. Tu asistencia pasa a revisión manual sin penalización automática.",
+                        "codigo": "intentos_gps_agotados",
+                        "intentos_gps": asistencia.intentos_gps,
+                        "intentos_gps_restantes": 0,
+                        "pasa_a_revision_manual": True,
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            distancia_m = round(
+                calcular_distancia_haversine_m(
+                    lat_alumno,
+                    lon_alumno,
+                    actividad.latitud_actividad,
+                    actividad.longitud_actividad,
+                ),
+                2,
+            )
+
+            asistencia.intentos_gps = min(asistencia.intentos_gps + 1, MAX_INTENTOS_GPS)
+            asistencia.latitud_alumno = lat_alumno
+            asistencia.longitud_alumno = lon_alumno
+            asistencia.distancia_metros = distancia_m
+
+            if distancia_m <= radio_m:
+                asistencia.gps_validado_at = ahora
+                asistencia.asistio_at = ahora
+                asistencia.metodo = 'check_in'
+                asistencia.estado = 'asistido'
+                asistencia.save(
+                    update_fields=[
+                        'intentos_gps',
+                        'latitud_alumno',
+                        'longitud_alumno',
+                        'distancia_metros',
+                        'gps_validado_at',
+                        'asistio_at',
+                        'metodo',
+                        'estado',
+                    ]
+                )
+                return Response(
+                    {
+                        "mensaje": "¡Asistencia confirmada correctamente!",
+                        "asistencia_confirmada": True,
+                        "estado": asistencia.estado,
+                        "metodo": asistencia.metodo,
+                        "distancia_metros": distancia_m,
+                        "radio_geocerca_m": radio_m,
+                        "intentos_gps": asistencia.intentos_gps,
+                        "intentos_gps_restantes": max(MAX_INTENTOS_GPS - asistencia.intentos_gps, 0),
+                        "asistio_at": asistencia.asistio_at,
+                    },
+                    status=status.HTTP_200_OK,
+                )
+
+            asistencia.save(
+                update_fields=[
+                    'intentos_gps',
+                    'latitud_alumno',
+                    'longitud_alumno',
+                    'distancia_metros',
+                ]
+            )
+            restantes = max(MAX_INTENTOS_GPS - asistencia.intentos_gps, 0)
+            pasa_manual = asistencia.intentos_gps >= MAX_INTENTOS_GPS
+
+        return Response(
+            {
+                "error": (
+                    f"Ubicación fuera del radio permitido ({distancia_m} m > {radio_m} m). Agotaste tus 3 intentos; solicita revisión manual."
+                    if pasa_manual
+                    else f"Ubicación fuera del radio permitido ({distancia_m} m > {radio_m} m). Te quedan {restantes} reintento(s)."
+                ),
+                "codigo": "fuera_de_geocerca",
+                "asistencia_confirmada": False,
+                "distancia_metros": distancia_m,
+                "radio_geocerca_m": radio_m,
+                "intentos_gps": asistencia.intentos_gps,
+                "intentos_gps_restantes": restantes,
+                "pasa_a_revision_manual": pasa_manual,
+            },
+            status=status.HTTP_400_BAD_REQUEST,
         )
