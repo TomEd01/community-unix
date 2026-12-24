@@ -1485,12 +1485,13 @@ class BE06PortadasInscripcionesYListasTests(APITestCase):
         self.assertIsNone(res_act.data['actividad']['portada_url'])
 
     def test_inscripcion_cupo_auto_inscripcion_padre_cancelacion_y_re_reserva_mismo_folio(self):
-        ahora = timezone.now()
+        # ahora = timezone.now()
+        base_dia = timezone.localtime().replace(hour=10, minute=0, second=0, microsecond=0)
         ev = MacroEvento.objects.create(
             titulo='Semana Linux',
             estado='publicado',
-            fecha_inicio=ahora + timedelta(days=1),
-            fecha_fin=ahora + timedelta(days=5),
+            fecha_inicio=base_dia + timedelta(days=1),
+            fecha_fin=base_dia + timedelta(days=5),
             creado_por=self.admin,
         )
         taller = Actividad.objects.create(
@@ -1499,8 +1500,8 @@ class BE06PortadasInscripcionesYListasTests(APITestCase):
             tipo='Taller',
             estado='publicada',
             cupo_maximo=1,
-            fecha_inicio=ahora + timedelta(days=2),
-            fecha_fin=ahora + timedelta(days=2, hours=2),
+            fecha_inicio=base_dia + timedelta(days=2),
+            fecha_fin=base_dia + timedelta(days=2, hours=2),
             instructor=self.profe_sin_clases,
             instructor_respaldo=self.profe_sin_clases,
             creado_por=self.admin,
@@ -1588,11 +1589,12 @@ class BE06PortadasInscripcionesYListasTests(APITestCase):
 
     def test_selector_tres_reglas_cambiar_lista_y_snapshot_al_borrar_horario(self):
         ahora = timezone.now()
+        base_dia = timezone.localtime(ahora).replace(hour=10, minute=0, second=0, microsecond=0)
         ev = MacroEvento.objects.create(
             titulo='Semana Listas',
             estado='publicado',
-            fecha_inicio=ahora + timedelta(days=1),
-            fecha_fin=ahora + timedelta(days=5),
+            fecha_inicio=base_dia + timedelta(days=1),
+            fecha_fin=base_dia + timedelta(days=5),
             creado_por=self.admin,
         )
         # Vínculo de Alumno 1 con Profe A en Mis clases
@@ -1604,8 +1606,8 @@ class BE06PortadasInscripcionesYListasTests(APITestCase):
             titulo='Taller Profe A',
             tipo='Taller',
             estado='publicada',
-            fecha_inicio=ahora + timedelta(days=2),
-            fecha_fin=ahora + timedelta(days=2, hours=2),
+            fecha_inicio=base_dia + timedelta(days=2),
+            fecha_fin=base_dia + timedelta(days=2, hours=2),
             instructor=self.profe_a,
             instructor_respaldo=self.profe_a,
             creado_por=self.admin,
@@ -1616,8 +1618,8 @@ class BE06PortadasInscripcionesYListasTests(APITestCase):
             titulo='Taller Profe B',
             tipo='Taller',
             estado='publicada',
-            fecha_inicio=ahora + timedelta(days=3),
-            fecha_fin=ahora + timedelta(days=3, hours=2),
+            fecha_inicio=base_dia + timedelta(days=3),
+            fecha_fin=base_dia + timedelta(days=3, hours=2),
             instructor=self.profe_b,
             instructor_respaldo=self.profe_b,
             creado_por=self.admin,
@@ -1628,8 +1630,8 @@ class BE06PortadasInscripcionesYListasTests(APITestCase):
             titulo='Taller General',
             tipo='Taller',
             estado='publicada',
-            fecha_inicio=ahora + timedelta(days=4),
-            fecha_fin=ahora + timedelta(days=4, hours=2),
+            fecha_inicio=base_dia + timedelta(days=4),
+            fecha_fin=base_dia + timedelta(days=4, hours=2),
             instructor=self.profe_sin_clases,
             instructor_respaldo=self.profe_sin_clases,
             creado_por=self.admin,
