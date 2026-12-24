@@ -10,6 +10,8 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from .niveles import obtener_resumen_nivel_usuario
 
+import re
+from .folios import obtener_o_crear_folio_actividad, obtener_o_crear_folio_evento
 from accounts.models import Instructor, Usuario, Alumno, Externo
 from .models import (
     Actividad,
@@ -1166,5 +1168,201 @@ class BE05ExternosEInvitacionesUnSoloUsoTests(APITestCase):
             self.client.get(f'/api/actividades/{foro.id}/candidatos-expositor/?limit=500').status_code,
             status.HTTP_200_OK,
         )
+
+
+@override_settings(REST_FRAMEWORK=REST_SIN_THROTTLE)
+class BE07FoliosYVerificadorTests(APITestCase):
+    @classmethod
+    def setUpClass(cls):
+        asegurar_tablas_events_en_memoria()
+        super().setUpClass()
+
+    def setUp(self):
+        self.admin = Usuario.objects.create_user(email='adm.be07@cancun.tecnm.mx', nombre_completo='Admin BE07')
+        self.admin.rol = 'Instructor'
+        self.admin.is_superuser = True
+        self.admin.save()
+        self.inst = Instructor.objects.create(
+            usuario=self.admin, numero_control='INS-B07', procedencia='ITC',
+            departamento='Sistemas', especialidad='UNIX', grado_academico='Maestría',
+        )
+
+        self.profe_user = Usuario.objects.create_user(email='prof.be07@cancun.tecnm.mx', nombre_completo='Profe Verificador')
+        self.profe_user.rol = 'Instructor'
+        self.profe_user.save()
+        Instructor.objects.create(
+            usuario=self.profe_user, numero_control='INS-V07', procedencia='ITC',
+            departamento='Sistemas', especialidad='Redes', grado_academico='Maestría',
+        )
+
+        self.alumno_user = Usuario.objects.create_user(email='al.be07@cancun.tecnm.mx', nombre_completo='Alumno Folios')
+        self.alumno_user.rol = 'Alumno'
+        self.alumno_user.save()
+        Alumno.objects.create(usuario=self.alumno_user, numero_control='21530701', procedencia='ITC')
+
+        self.otro_alumno = Usuario.objects.create_user(email='al2.be07@cancun.tecnm.mx', nombre_completo='Otro Alumno')
+        self.otro_alumno.rol = 'Alumno'
+        self.otro_alumno.save()
+        Alumno.objects.create(usuario=self.otro_alumno, numero_control='21530702', procedencia='ITC')
+
+        self.externo_user = Usuario.objects.create_user(email='ext.be07@empresa.com', nombre_completo='Externo Folios')
+        self.externo_user.rol = 'Externo'
+        self.externo_user.save()
+        Externo.objects.create(
+            usuario=self.externo_user, tipo_experiencia='Trabajo en el sector',
+            organizacion='Tech', estado_integracion='integrado',
+        )
+
+    def autenticar(self, user):
+        refresh = RefreshToken.for_user(user)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {refresh.access_token}')
+
+    def test_formatos_oficiales_de_folios_y_estabilidad(self):
+        ev = MacroEvento.objects.create(titulo='Semana Folios', estado='publicado', creado_por=self.admin)
+        contenedor_ind = MacroEvento.objects.create(
+            titulo='Actividades Generales UNIX', estado='publicado', creado_por=self.admin
+        )
+        act_hija = Actividad.objects.create(
+            macro_evento=ev, titulo='Taller Docker', tipo='Taller', estado='publicada',
+            instructor=self.inst, instructor_respaldo=self.inst, creado_por=self.admin,
+        )
+        act_ind = Actividad.objects.create(
+            macro_evento=contenedor_ind, titulo='Foro Libre', tipo='Foro', estado='publicada',
+            instructor=self.inst, instructor_respaldo=self.inst, creado_por=self.admin,
+        )
+
+        f_ev, c1 = obtener_o_crear_folio_evento(self.alumno_user, ev)
+        f_ev_dup, c2 = obtener_o_crear_folio_evento(self.alumno_user, ev)
+        self.assertTrue(c1)
+        self.assertFalse(c2)
+        self.assertEqual(f_ev.codigo, f_ev_dup.codigo)
+        self.assertRegex(f_ev.codigo, rf'^UNIX-EV-21530701-{ev.id.hex[:8].upper()}-\d{{5}}$')
+
+        f_hija, ch1 = obtener_o_crear_folio_actividad(self.alumno_user, act_hija)
+        f_hija_dup, ch2 = obtener_o_crear_folio_actividad(self.alumno_user, act_hija)
+        self.assertTrue(ch1)
+        self.assertFalse(ch2)
+        self.assertEqual(f_hija.codigo, f_hija_dup.codigo)
+        self.assertRegex(
+            f_hija.codigo,
+            rf'^UNIX-21530701-{ev.id.hex[:8].upper()}-{act_hija.id.hex[:8].upper()}-[A-Z]{{3}}$',
+        )
+
+        f_ind, ci1 = obtener_o_crear_folio_actividad(self.alumno_user, act_ind)
+        self.assertTrue(ci1)
+        self.assertRegex(
+            f_ind.codigo,
+            rf'^UNIX-21530701-IND-{act_ind.id.hex[:8].upper()}-[A-Z]{{3}}$',
+        )
+
+    def test_revocacion_automatica_al_cancelar_actividad_y_evento(self):
+        ev = MacroEvento.objects.create(titulo='Evento Cancelable', estado='publicado', creado_por=self.admin)
+        act = Actividad.objects.create(
+            macro_evento=ev, titulo='Taller Cancelable', tipo='Taller', estado='publicada',
+            instructor=self.inst, instructor_respaldo=self.inst, creado_por=self.admin,
+        )
+
+        f_ev, _ = obtener_o_crear_folio_evento(self.alumno_user, ev)
+        f_act, _ = obtener_o_crear_folio_actividad(self.alumno_user, act)
+
+        self.autenticar(self.admin)
+        res_act = self.client.delete(f'/api/superadmin/actividades/{act.id}/')
+        self.assertEqual(res_act.status_code, status.HTTP_200_OK)
+
+        f_act.refresh_from_db()
+        self.assertIsNotNone(f_act.revocado_at)
+        self.assertIn('cancelada', f_act.motivo_revocacion.lower())
+
+        res_ev = self.client.delete(f'/api/superadmin/macro-eventos/{ev.id}/')
+        self.assertEqual(res_ev.status_code, status.HTTP_200_OK)
+
+        f_ev.refresh_from_db()
+        self.assertIsNotNone(f_ev.revocado_at)
+        self.assertIn('cancelado', f_ev.motivo_revocacion.lower())
+
+    def test_mis_folios_aislamiento_y_derivacion_participando(self):
+        ahora = timezone.now()
+        ev_iniciado = MacroEvento.objects.create(
+            titulo='Evento En Curso',
+            estado='publicado',
+            fecha_inicio=ahora - timedelta(hours=1),
+            fecha_fin=ahora + timedelta(days=2),
+            creado_por=self.admin,
+        )
+        act = Actividad.objects.create(
+            macro_evento=ev_iniciado, titulo='Taller Activo', tipo='Taller', estado='publicada',
+            instructor=self.inst, instructor_respaldo=self.inst, creado_por=self.admin,
+        )
+        InscripcionMacro.objects.create(usuario=self.alumno_user, macro_evento=ev_iniciado, estado='reservada')
+        AsistenciaActividad.objects.create(usuario=self.alumno_user, actividad=act, estado='asistido')
+
+        f_ev, _ = obtener_o_crear_folio_evento(self.alumno_user, ev_iniciado)
+        f_act, _ = obtener_o_crear_folio_actividad(self.alumno_user, act)
+        # Folio de otro alumno que NO debe aparecer
+        obtener_o_crear_folio_evento(self.otro_alumno, ev_iniciado)
+
+        self.autenticar(self.alumno_user)
+        res = self.client.get('/api/mis-folios/')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(res.data), 2)
+
+        por_codigo = {item['codigo']: item for item in res.data}
+        self.assertEqual(por_codigo[f_ev.codigo]['estado_actual'], 'participando')
+        self.assertTrue(por_codigo[f_ev.codigo]['valido'])
+        self.assertEqual(por_codigo[f_act.codigo]['estado_actual'], 'asistido')
+        self.assertTrue(por_codigo[f_act.codigo]['valido'])
+
+    def test_verificador_permisos_y_consulta_case_insensitive(self):
+        ev = MacroEvento.objects.create(titulo='Evento Verif', estado='publicado', creado_por=self.admin)
+        act = Actividad.objects.create(
+            macro_evento=ev, titulo='Foro Verif', tipo='Foro', estado='publicada',
+            instructor=self.inst, instructor_respaldo=self.inst, creado_por=self.admin,
+        )
+        AsistenciaActividad.objects.create(usuario=self.alumno_user, actividad=act, estado='por_asistir')
+        folio, _ = obtener_o_crear_folio_actividad(self.alumno_user, act)
+
+        # Alumno y Externo bloqueados -> 403
+        for usr in (self.alumno_user, self.externo_user):
+            self.autenticar(usr)
+            res_forb = self.client.get(f'/api/folios/verificar/{folio.codigo}/')
+            self.assertEqual(res_forb.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Instructor autorizado consulta en minúsculas -> 200
+        self.autenticar(self.profe_user)
+        res_ok = self.client.get(f'/api/folios/verificar/{folio.codigo.lower()}/')
+        self.assertEqual(res_ok.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_ok.data['codigo'], folio.codigo)
+        self.assertEqual(res_ok.data['nombre_miembro'], 'Alumno Folios')
+        self.assertEqual(res_ok.data['numero_control'], '21530701')
+        self.assertEqual(res_ok.data['estado_actual'], 'por_asistir')
+        self.assertTrue(res_ok.data['valido'])
+
+        # Código inexistente -> 404
+        res_404 = self.client.get('/api/folios/verificar/UNIX-INEXISTENTE-000/')
+        self.assertEqual(res_404.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(res_404.data['codigo'], 'folio_no_encontrado')
+
+    def test_dec_037_anonimiza_si_usuario_tiene_asistencia_correccion(self):
+        ev = MacroEvento.objects.create(titulo='Ev Corr', estado='publicado', creado_por=self.admin)
+        act = Actividad.objects.create(
+            macro_evento=ev, titulo='Taller Corr', tipo='Taller', estado='publicada',
+            instructor=self.inst, instructor_respaldo=self.inst, creado_por=self.admin,
+        )
+        asist = AsistenciaActividad.objects.create(usuario=self.alumno_user, actividad=act, estado='por_asistir')
+        AsistenciaCorreccion.objects.create(
+            asistencia=asist,
+            estado_anterior='por_asistir',
+            estado_nuevo='asistido',
+            corregido_por=self.profe_user,
+            motivo='Confirmación manual',
+        )
+
+        # Al intentar eliminar su cuenta, profe_user tiene historial en AsistenciaCorreccion -> anonimización sin IntegrityError
+        self.autenticar(self.profe_user)
+        res = self.client.delete('/api/auth/perfil/me/')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.data['modo'], 'anonimizacion_irreversible')
+        self.profe_user.refresh_from_db()
+        self.assertFalse(self.profe_user.is_active)
 
 
