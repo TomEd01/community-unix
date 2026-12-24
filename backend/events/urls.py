@@ -23,6 +23,12 @@ from .views import (
     AceptarInvitacionPorIdView,
     MisFoliosView,
     VerificarFolioView,
+    InscribirMacroEventoView,
+    OpcionesListaActividadView,
+    InscribirActividadView,
+    CambiarListaInscripcionView,
+    CancelarInscripcionActividadView,
+    MisInscripcionesView,
 )
 
 urlpatterns = [
@@ -58,5 +64,14 @@ urlpatterns = [
     # Folios y Verificador (BE-07)
     path('mis-folios/', MisFoliosView.as_view(), name='mis-folios'),
     path('folios/verificar/<str:codigo>/', VerificarFolioView.as_view(), name='verificar-folio'),
+
+    # Inscripciones, Selector de Listas y Cancelación (BE-06)
+    path('eventos/<uuid:macro_evento_id>/inscribirse/', InscribirMacroEventoView.as_view(), name='inscribir-macro-evento'),
+    path('actividades/<uuid:actividad_id>/opciones-lista/', OpcionesListaActividadView.as_view(), name='opciones-lista-actividad'),
+    path('actividades/<uuid:actividad_id>/inscribirse/', InscribirActividadView.as_view(), name='inscribir-actividad'),
+    path('actividades/<uuid:actividad_id>/mi-inscripcion/lista/', CambiarListaInscripcionView.as_view(), name='cambiar-lista-inscripcion'),
+    path('actividades/<uuid:actividad_id>/cancelar-inscripcion/', CancelarInscripcionActividadView.as_view(), name='cancelar-inscripcion-actividad'),
+    path('mis-inscripciones/', MisInscripcionesView.as_view(), name='mis-inscripciones'),
+    
     
 ]
