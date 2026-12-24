@@ -1075,7 +1075,6 @@ class SuperAdminMacroEventosView(APIView):
                     instructor=instructor_obj,
                     instructor_respaldo=respaldo_obj,
                     puntos_xp=sub.get('puntos_xp', 10),
-                    pin_asistencia=sub.get('pin_asistencia'),
                     contenido_bloques=sub.get('contenido_bloques', []),
                     creado_por=request.user,
                 )
@@ -1489,7 +1488,6 @@ class SuperAdminActividadesView(APIView):
                 instructor=instructor_obj,
                 instructor_respaldo=respaldo_obj,
                 puntos_xp=safe_data.get('puntos_xp', 10),
-                pin_asistencia=safe_data.get('pin_asistencia'),
                 contenido_bloques=safe_data.get('contenido_bloques', []),
                 creado_por=request.user,
             )

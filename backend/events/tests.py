@@ -9,7 +9,7 @@ from django.utils import timezone
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from .niveles import obtener_resumen_nivel_usuario
-
+from django.core.cache import cache
 import re
 from .folios import obtener_o_crear_folio_actividad, obtener_o_crear_folio_evento
 from accounts.models import Instructor, Usuario, Alumno, Externo, HorarioClase, VinculoAlumno
@@ -1720,3 +1720,283 @@ class BE06PortadasInscripcionesYListasTests(APITestCase):
         self.assertEqual(res_mis.status_code, status.HTTP_200_OK)
         self.assertEqual(len(res_mis.data['eventos']), 1)
         self.assertEqual(len(res_mis.data['actividades']), 2)
+
+
+@override_settings(REST_FRAMEWORK=REST_SIN_THROTTLE)
+class BE08CheckinPresencialPinGpsTests(APITestCase):
+    @classmethod
+    def setUpClass(cls):
+        asegurar_tablas_events_en_memoria()
+        super().setUpClass()
+
+    def setUp(self):
+        cache.clear()
+        self.admin = Usuario.objects.create_user(email='adm.be08@cancun.tecnm.mx', nombre_completo='Admin BE08')
+        self.admin.rol = 'Instructor'
+        self.admin.is_superuser = True
+        self.admin.save()
+        self.inst = Instructor.objects.create(
+            usuario=self.admin, numero_control='INS-B08', procedencia='ITC',
+            departamento='Sistemas', especialidad='UNIX', grado_academico='Maestría',
+        )
+
+        self.al1_user = Usuario.objects.create_user(email='al1.be08@cancun.tecnm.mx', nombre_completo='Alumno Checkin 1')
+        self.al1_user.rol = 'Alumno'
+        self.al1_user.save()
+        Alumno.objects.create(usuario=self.al1_user, numero_control='21530801', procedencia='ITC', turno='mixto')
+
+        self.al2_user = Usuario.objects.create_user(email='al2.be08@cancun.tecnm.mx', nombre_completo='Alumno Checkin 2')
+        self.al2_user.rol = 'Alumno'
+        self.al2_user.save()
+        Alumno.objects.create(usuario=self.al2_user, numero_control='21530802', procedencia='ITC', turno='mixto')
+
+    def autenticar(self, user):
+        refresh = RefreshToken.for_user(user)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {refresh.access_token}')
+
+    def crear_taller_presencial(self, fecha_inicio, fecha_fin, pin='482910', radio=50):
+        ev = MacroEvento.objects.create(titulo='Semana Checkin', estado='publicado', creado_por=self.admin)
+        return Actividad.objects.create(
+            macro_evento=ev,
+            titulo='Taller Checkin',
+            tipo='Taller',
+            estado='publicada',
+            fecha_inicio=fecha_inicio,
+            fecha_fin=fecha_fin,
+            lugar='Centro de Cómputo',
+            latitud_actividad=21.138700,
+            longitud_actividad=-86.835100,
+            radio_geocerca_m=radio,
+            pin_asistencia=pin,
+            instructor=self.inst,
+            instructor_respaldo=self.inst,
+            creado_por=self.admin,
+        )
+
+    def test_pin_numerico_6_digitos_obligatorio_al_publicar_taller_o_foro(self):
+        self.autenticar(self.admin)
+
+        # Taller publicado sin PIN -> 400 pin_requerido_para_publicar
+        res_sin_pin = self.client.post(
+            '/api/superadmin/actividades/',
+            {
+                'titulo': 'Taller Sin PIN',
+                'tipo': 'taller',
+                'estado': 'publicado',
+                'instructor_respaldo_id': self.inst.id,
+            },
+            format='json',
+        )
+        self.assertEqual(res_sin_pin.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(res_sin_pin.data['codigo'], 'pin_requerido_para_publicar')
+
+        # PIN no numérico o corto -> 400
+        for pin_malo in ('abc123', '12345'):
+            res_mal = self.client.post(
+                '/api/superadmin/actividades/',
+                {
+                    'titulo': 'Foro Mal PIN',
+                    'tipo': 'foro',
+                    'estado': 'borrador',
+                    'pin_asistencia': pin_malo,
+                    'instructor_respaldo_id': self.inst.id,
+                },
+                format='json',
+            )
+            self.assertEqual(res_mal.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Borrador sin PIN sí se crea, pero intentar cambiarlo a publicado sin PIN falla con 400
+        res_borr = self.client.post(
+            '/api/superadmin/actividades/',
+            {
+                'titulo': 'Foro Borrador',
+                'tipo': 'foro',
+                'estado': 'borrador',
+                'instructor_respaldo_id': self.inst.id,
+            },
+            format='json',
+        )
+        self.assertEqual(res_borr.status_code, status.HTTP_201_CREATED)
+        foro_id = res_borr.data['actividad']['actividad_id']
+
+        res_pub_fail = self.client.patch(
+            f'/api/superadmin/actividades/{foro_id}/',
+            {'estado': 'publicado'},
+            format='json',
+        )
+        self.assertEqual(res_pub_fail.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(res_pub_fail.data['codigo'], 'pin_requerido_para_publicar')
+
+        # Al mandar PIN de 6 dígitos junto con publicado -> 200 OK
+        res_pub_ok = self.client.patch(
+            f'/api/superadmin/actividades/{foro_id}/',
+            {'estado': 'publicado', 'pin_asistencia': '739104'},
+            format='json',
+        )
+        self.assertEqual(res_pub_ok.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_pub_ok.data['actividad']['pin_asistencia'], '739104')
+
+        # Curso publicado sin PIN sí se permite y fuerza pin_asistencia=None
+        res_cur = self.client.post(
+            '/api/superadmin/actividades/',
+            {
+                'titulo': 'Curso Sin PIN',
+                'tipo': 'curso',
+                'estado': 'publicado',
+                'pin_asistencia': '123456',
+                'instructor_respaldo_id': self.inst.id,
+            },
+            format='json',
+        )
+        self.assertEqual(res_cur.status_code, status.HTTP_201_CREATED)
+        self.assertIsNone(res_cur.data['actividad']['pin_asistencia'])
+
+    def test_ventana_estricta_15_minutos_antes_durante_y_despues(self):
+        ahora = timezone.now()
+        taller_futuro = self.crear_taller_presencial(ahora + timedelta(minutes=5), ahora + timedelta(hours=2))
+        taller_vencido = self.crear_taller_presencial(ahora - timedelta(minutes=16), ahora + timedelta(hours=2))
+        taller_activo = self.crear_taller_presencial(ahora - timedelta(minutes=5), ahora + timedelta(hours=2))
+
+        for act in (taller_futuro, taller_vencido, taller_activo):
+            AsistenciaActividad.objects.create(usuario=self.al1_user, actividad=act, estado='por_asistir')
+
+        self.autenticar(self.al1_user)
+
+        # Antes de fecha_inicio -> 403 checkin_no_iniciado
+        res_antes = self.client.post(f'/api/actividades/{taller_futuro.id}/checkin/pin/', {'pin': '482910'}, format='json')
+        self.assertEqual(res_antes.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(res_antes.data['codigo'], 'checkin_no_iniciado')
+
+        # Después de 15 min -> 403 ventana_checkin_cerrada
+        res_despues = self.client.post(f'/api/actividades/{taller_vencido.id}/checkin/pin/', {'pin': '482910'}, format='json')
+        self.assertEqual(res_despues.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(res_despues.data['codigo'], 'ventana_checkin_cerrada')
+
+        # Dentro de los 15 min -> 200 OK
+        res_ok = self.client.post(f'/api/actividades/{taller_activo.id}/checkin/pin/', {'pin': '482910'}, format='json')
+        self.assertEqual(res_ok.status_code, status.HTTP_200_OK)
+        self.assertTrue(res_ok.data['pin_validado'])
+        self.assertEqual(res_ok.data['intentos_gps_restantes'], 3)
+
+    def test_tres_intentos_pin_bloquean_y_contadores_pin_gps_son_separados(self):
+        ahora = timezone.now()
+        taller = self.crear_taller_presencial(ahora - timedelta(minutes=3), ahora + timedelta(hours=2), pin='482910')
+        AsistenciaActividad.objects.create(usuario=self.al1_user, actividad=taller, estado='por_asistir')
+        AsistenciaActividad.objects.create(usuario=self.al2_user, actividad=taller, estado='por_asistir')
+
+        # Alumno 1 falla 3 veces el PIN -> al 4to intento (incluso con PIN real) recibe 403 intentos_pin_agotados
+        self.autenticar(self.al1_user)
+        for intento in range(1, 4):
+            res = self.client.post(f'/api/actividades/{taller.id}/checkin/pin/', {'pin': '000000'}, format='json')
+            self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertEqual(res.data['intentos_pin'], intento)
+            self.assertEqual(res.data['intentos_pin_restantes'], 3 - intento)
+
+        res_blq = self.client.post(f'/api/actividades/{taller.id}/checkin/pin/', {'pin': '482910'}, format='json')
+        self.assertEqual(res_blq.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(res_blq.data['codigo'], 'intentos_pin_agotados')
+
+        # Alumno 2 falla 2 veces el PIN y acierta en el 3ro -> conserva sus 3 intentos GPS intactos
+        self.autenticar(self.al2_user)
+        self.client.post(f'/api/actividades/{taller.id}/checkin/pin/', {'pin': '111111'}, format='json')
+        self.client.post(f'/api/actividades/{taller.id}/checkin/pin/', {'pin': '222222'}, format='json')
+        res_ok = self.client.post(f'/api/actividades/{taller.id}/checkin/pin/', {'pin': '482910'}, format='json')
+        self.assertEqual(res_ok.status_code, status.HTTP_200_OK)
+        self.assertTrue(res_ok.data['pin_validado'])
+        self.assertEqual(res_ok.data['intentos_pin'], 2)
+        self.assertEqual(res_ok.data['intentos_gps'], 0)
+        self.assertEqual(res_ok.data['intentos_gps_restantes'], 3)
+
+    def test_gps_sin_coordenadas_no_descuenta_geocerca_y_flujo_1_mas_2_intentos(self):
+        ahora = timezone.now()
+        taller = self.crear_taller_presencial(ahora - timedelta(minutes=3), ahora + timedelta(hours=2), pin='482910', radio=50)
+        asist1 = AsistenciaActividad.objects.create(usuario=self.al1_user, actividad=taller, estado='por_asistir')
+        asist2 = AsistenciaActividad.objects.create(usuario=self.al2_user, actividad=taller, estado='por_asistir')
+
+        # Alumno 1 intenta GPS antes de validar PIN -> 403 pin_no_validado
+        self.autenticar(self.al1_user)
+        res_sin_pin = self.client.post(
+            f'/api/actividades/{taller.id}/checkin/gps/',
+            {'latitud': 21.138700, 'longitud': -86.835100},
+            format='json',
+        )
+        self.assertEqual(res_sin_pin.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(res_sin_pin.data['codigo'], 'pin_no_validado')
+
+        # Valida PIN primero
+        self.client.post(f'/api/actividades/{taller.id}/checkin/pin/', {'pin': '482910'}, format='json')
+
+        # Payload sin coordenadas / null / fuera de rango -> 400 SIN descontar intentos_gps (DEC-042)
+        for bad_payload in ({}, {'latitud': None, 'longitud': -86.83}, {'latitud': 95.0, 'longitud': -86.83}):
+            res_bad = self.client.post(f'/api/actividades/{taller.id}/checkin/gps/', bad_payload, format='json')
+            self.assertEqual(res_bad.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertEqual(res_bad.data['codigo'], 'coordenadas_requeridas')
+        asist1.refresh_from_db()
+        self.assertEqual(asist1.intentos_gps, 0)
+
+        # 2 intentos fuera de geocerca (~1 km lejos) + 3er intento dentro de radio -> confirma asistencia
+        for i in range(1, 3):
+            res_far = self.client.post(
+                f'/api/actividades/{taller.id}/checkin/gps/',
+                {'latitud': 21.148700, 'longitud': -86.835100},
+                format='json',
+            )
+            self.assertEqual(res_far.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertEqual(res_far.data['codigo'], 'fuera_de_geocerca')
+            self.assertEqual(res_far.data['intentos_gps'], i)
+            self.assertEqual(res_far.data['intentos_gps_restantes'], 3 - i)
+
+        res_near = self.client.post(
+            f'/api/actividades/{taller.id}/checkin/gps/',
+            {'latitud': 21.138720, 'longitud': -86.835110},
+            format='json',
+        )
+        self.assertEqual(res_near.status_code, status.HTTP_200_OK)
+        self.assertTrue(res_near.data['asistencia_confirmada'])
+        self.assertEqual(res_near.data['estado'], 'asistido')
+        self.assertEqual(res_near.data['metodo'], 'check_in')
+        self.assertLessEqual(res_near.data['distancia_metros'], 50)
+
+        # Alumno 2 agota 3 intentos GPS fuera de radio -> 4to intento da 403 intentos_gps_agotados
+        self.autenticar(self.al2_user)
+        self.client.post(f'/api/actividades/{taller.id}/checkin/pin/', {'pin': '482910'}, format='json')
+        for _ in range(3):
+            res_out = self.client.post(
+                f'/api/actividades/{taller.id}/checkin/gps/',
+                {'latitud': 21.148700, 'longitud': -86.835100},
+                format='json',
+            )
+            self.assertEqual(res_out.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertTrue(res_out.data['pasa_a_revision_manual'])
+
+        res_agotado = self.client.post(
+            f'/api/actividades/{taller.id}/checkin/gps/',
+            {'latitud': 21.138700, 'longitud': -86.835100},
+            format='json',
+        )
+        self.assertEqual(res_agotado.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(res_agotado.data['codigo'], 'intentos_gps_agotados')
+        asist2.refresh_from_db()
+        self.assertEqual(asist2.estado, 'por_asistir')
+
+    @override_settings(
+        REST_FRAMEWORK={
+            'DEFAULT_AUTHENTICATION_CLASSES': ('rest_framework_simplejwt.authentication.JWTAuthentication',),
+            'DEFAULT_THROTTLE_CLASSES': ['rest_framework.throttling.ScopedRateThrottle'],
+            'DEFAULT_THROTTLE_RATES': {'checkin_pin': '2/hour'},
+        }
+    )
+    def test_rate_limit_scoped_throttle_en_checkin_pin(self):
+        cache.clear()
+        ahora = timezone.now()
+        taller = self.crear_taller_presencial(ahora - timedelta(minutes=2), ahora + timedelta(hours=2), pin='482910')
+        AsistenciaActividad.objects.create(usuario=self.al1_user, actividad=taller, estado='por_asistir')
+
+        self.autenticar(self.al1_user)
+        r1 = self.client.post(f'/api/actividades/{taller.id}/checkin/pin/', {'pin': '000000'}, format='json')
+        r2 = self.client.post(f'/api/actividades/{taller.id}/checkin/pin/', {'pin': '111111'}, format='json')
+        r3 = self.client.post(f'/api/actividades/{taller.id}/checkin/pin/', {'pin': '222222'}, format='json')
+
+        self.assertEqual(r1.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(r2.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(r3.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
