@@ -31,6 +31,15 @@ from .views import (
     MisInscripcionesView,
     CheckinPinView,
     CheckinGpsView,
+    ListasAsistenciaActividadView,
+    MisExposicionesView,
+    CorregirAsistenciaView,
+    HistorialCorreccionesAsistenciaView,
+    SuperAdminReversionXPView,
+    MisNotificacionesView,
+    MarcarNotificacionLeidaView,
+    MarcarTodasNotificacionesLeidasView,
+    MiHistorialXPView,
 )
 
 urlpatterns = [
@@ -78,6 +87,17 @@ urlpatterns = [
     # Check-in Presencial: PIN + GPS (BE-08)
     path('actividades/<uuid:actividad_id>/checkin/pin/', CheckinPinView.as_view(), name='checkin-pin'),
     path('actividades/<uuid:actividad_id>/checkin/gps/', CheckinGpsView.as_view(), name='checkin-gps'),
+
+    # Listas de Asistencia, Corrección Manual, Exposiciones, XP y Notificaciones (BE-09)
+    path('actividades/<uuid:actividad_id>/listas-asistencia/', ListasAsistenciaActividadView.as_view(), name='listas-asistencia-actividad'),
+    path('mis-exposiciones/', MisExposicionesView.as_view(), name='mis-exposiciones'),
+    path('asistencias/<uuid:asistencia_id>/corregir/', CorregirAsistenciaView.as_view(), name='corregir-asistencia'),
+    path('asistencias/<uuid:asistencia_id>/correcciones/', HistorialCorreccionesAsistenciaView.as_view(), name='historial-correcciones-asistencia'),
+    path('superadmin/xp/reversion/', SuperAdminReversionXPView.as_view(), name='superadmin-xp-reversion'),
+    path('notificaciones/', MisNotificacionesView.as_view(), name='mis-notificaciones'),
+    path('notificaciones/leer-todas/', MarcarTodasNotificacionesLeidasView.as_view(), name='marcar-todas-notificaciones-leidas'),
+    path('notificaciones/<uuid:notificacion_id>/leer/', MarcarNotificacionLeidaView.as_view(), name='marcar-notificacion-leida'),
+    path('mi-historial-xp/', MiHistorialXPView.as_view(), name='mi-historial-xp'),
 
     
 ]
