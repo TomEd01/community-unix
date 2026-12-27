@@ -18,7 +18,7 @@ import '../../portal/events.dart';
 import '../../portal/courses.dart';
 import '../../portal/admin_home.dart';
 import 'admin_usuarios_page.dart';
-import 'admin_folios_page.dart';
+import '../../portal/folios.dart';
 import 'admin_perfil_page.dart';
 
 class AdminPage extends StatelessWidget {
@@ -348,7 +348,7 @@ class _AdminPageState extends State<_AdminShell> {
                                                 type: 'Evento',
                                               ),
                                               AdminUsuariosPage(store: store),
-                                              AdminFoliosPage(store: store),
+                                              const VerifyFolioPage(embedded: true),
                                               AdminPerfilPage(
                                                 store: store,
                                                 onLogout: logout,

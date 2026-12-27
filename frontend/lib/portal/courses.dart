@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:file_selector/file_selector.dart';
 import '../theme/unix_theme.dart';
+import 'activity_cover.dart';
 import 'api.dart';
+import 'events.dart' show PortalEvents;
 import 'ui.dart';
 import 'video.dart';
 
@@ -195,6 +197,21 @@ class _PortalCoursesState extends State<PortalCourses> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             heading(widget.adminMode ? 'Administrar cursos' : 'Cursos'),
+            if (!widget.adminMode)
+              Align(
+                alignment: Alignment.centerRight,
+                child: OutlinedButton.icon(
+                  onPressed: () => Navigator.push(context, MaterialPageRoute(
+                    builder: (_) => const PortalScaffold(
+                      title: 'Inscripción a cursos',
+                      showDataNotice: false,
+                      child: PortalEvents(type: 'Curso'),
+                    ),
+                  )),
+                  icon: const Icon(Icons.event_available),
+                  label: const Text('Inscripción a cursos'),
+                ),
+              ),
 
             if (widget.adminMode) ...[
               const SizedBox(height: 16),
@@ -407,7 +424,9 @@ class _PortalCoursesState extends State<PortalCourses> {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  if (thumbnailUrl != null)
+                  if (coverUri(course['portada_url']) != null)
+                    ActivityCover(url: course['portada_url'])
+                  else if (thumbnailUrl != null)
                     Image.network(
                       thumbnailUrl,
                       fit: BoxFit.cover,
@@ -441,7 +460,8 @@ class _PortalCoursesState extends State<PortalCourses> {
                       ),
                     ),
                   ],
-                  if (thumbnailUrl != null)
+                  if (coverUri(course['portada_url']) == null &&
+                      thumbnailUrl != null)
                     Center(
                       child: Container(
                         width: 48,
@@ -1277,6 +1297,10 @@ class _CourseDetailState extends State<CourseDetail> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (coverUri(course['portada_url']) != null) ...[
+            ActivityCover(url: course['portada_url'], ratio: 3),
+            const SizedBox(height: 16),
+          ],
           // VISTA DEL ADMINISTRADOR
           if (widget.adminMode) ...[
             heading('${course['titulo']}'),
