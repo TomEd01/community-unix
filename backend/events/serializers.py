@@ -228,6 +228,8 @@ class SuperAdminActividadSerializer(serializers.Serializer):
     contenido_bloques = serializers.ListField(
         child=serializers.DictField(), required=False, default=list
     )
+    confirmar_cancelacion_curso = serializers.BooleanField(required=False, default=False)
+    motivo_cancelacion = serializers.CharField(max_length=240, required=False, allow_blank=True, default='')
 
     def validate_pin_asistencia(self, value):
         return validar_pin_asistencia(value)
@@ -372,3 +374,41 @@ class CheckinGpsSerializer(serializers.Serializer):
             raise serializers.ValidationError("La longitud proporcionada no es válida.")
         return value
 
+class CorregirAsistenciaSerializer(serializers.Serializer):
+    """BE-09: Valida corrección manual de asistencia dentro de la ventana +24 h."""
+    estado = serializers.ChoiceField(choices=['asistido', 'ausente'], required=True)
+    motivo = serializers.CharField(max_length=500, required=False, allow_blank=True, allow_null=True, default='')
+
+    def to_internal_value(self, data):
+        mutable = data.copy() if hasattr(data, 'copy') else dict(data)
+        if 'estado' in mutable and isinstance(mutable['estado'], str):
+            mutable['estado'] = mutable['estado'].strip().lower()
+        return super().to_internal_value(mutable)
+
+    def validate_motivo(self, value):
+        return (value or '').strip()
+
+class ReversionXPSerializer(serializers.Serializer):
+    """DEC-044 / PD-023: Ajuste compensatorio inmutable en historial_xp por Super Admin."""
+    usuario_id = serializers.IntegerField(required=True, min_value=1)
+    cantidad = serializers.IntegerField(required=True)
+    actividad_id = serializers.UUIDField(required=False, allow_null=True)
+    motivo = serializers.CharField(max_length=240, required=True, allow_blank=False)
+    clave_idempotencia = serializers.CharField(max_length=120, required=False, allow_blank=True, allow_null=True)
+
+    def validate_cantidad(self, value):
+        if value == 0:
+            raise serializers.ValidationError("La cantidad de XP de la reversión no puede ser 0.")
+        return value
+
+    def validate_motivo(self, value):
+        limpio = (value or '').strip()
+        if not limpio:
+            raise serializers.ValidationError("El motivo de la reversión compensatoria es obligatorio.")
+        return limpio
+
+    def validate_clave_idempotencia(self, value):
+        if value is None:
+            return None
+        limpio = value.strip()
+        return limpio or None
