@@ -1,12 +1,14 @@
 import 'package:url_launcher/url_launcher.dart';
 import 'dart:math';
 
-import 'package:file_selector/file_selector.dart';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../theme/unix_theme.dart';
+import 'activity_cover.dart';
 import 'api.dart';
+import 'enrollment.dart';
+import 'checkin.dart';
+import 'folios.dart';
 import 'ui.dart';
 import 'applications.dart';
 import 'courses.dart' show requiredText;
@@ -21,47 +23,6 @@ String eventDate(dynamic value) {
 bool _usesActivityCards(Object? type) {
   return const {'evento', 'taller', 'exposición', 'exposicion', 'foro'}
       .contains(type?.toString().trim().toLowerCase());
-}
-
-Uri? _coverUri(Object? value) {
-  final uri = Uri.tryParse((value?.toString() ?? '').trim());
-  return uri != null && uri.scheme == 'https' && uri.hasAuthority &&
-          uri.host.isNotEmpty && uri.userInfo.isEmpty
-      ? uri
-      : null;
-}
-
-class _EventCover extends StatelessWidget {
-  const _EventCover({this.url, this.bytes, this.ratio = 16 / 9});
-
-  final Object? url;
-  final Uint8List? bytes;
-  final double ratio;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final uri = _coverUri(url);
-    final imageBytes = bytes;
-    final placeholder = ColoredBox(
-      color: theme.colorScheme.surfaceContainerHighest,
-      child: Center(
-        child: Icon(Icons.image_outlined, size: 38,
-            color: theme.colorScheme.onSurfaceVariant),
-      ),
-    );
-
-    return AspectRatio(
-      aspectRatio: ratio,
-      child: imageBytes != null
-          ? Image.memory(imageBytes, fit: BoxFit.cover,
-              errorBuilder: (_, error, stackTrace) => placeholder)
-          : uri == null
-              ? placeholder
-              : Image.network(uri.toString(), fit: BoxFit.cover,
-                  errorBuilder: (_, error, stackTrace) => placeholder),
-    );
-  }
 }
 
 class PortalEvents extends StatefulWidget {
@@ -543,7 +504,7 @@ class _PortalEventsState extends State<PortalEvents> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _EventCover(url: event['portada_url'], ratio: 2.5),
+            ActivityCover(url: event['portada_url'], ratio: 2.5),
             Padding(
               padding: const EdgeInsets.all(18),
               child: Column(
@@ -665,8 +626,24 @@ class _PortalEventsState extends State<PortalEvents> {
                   ? 'Foros'
                   : _activeType == 'Taller'
                   ? 'Talleres y solicitudes'
-                  : 'Eventos',
+                  : _activeType == 'Curso' ? 'Cursos' : 'Eventos',
             ),
+            OutlinedButton(
+              onPressed: () => Navigator.push(context, MaterialPageRoute(
+                builder: (_) => const MyFoliosPage(),
+              )),
+              child: const Text('Mis folios'),
+            ),
+            if (!widget.adminMode)
+              OutlinedButton(
+                onPressed: () async {
+                  await Navigator.push(context, MaterialPageRoute(
+                    builder: (_) => const MyEnrollmentsPage(),
+                  ));
+                  if (mounted) await _load();
+                },
+                child: const Text('Mis inscripciones'),
+              ),
             if (widget.adminMode)
               FilledButton.icon(
                 style: FilledButton.styleFrom(
@@ -745,7 +722,7 @@ class _PortalEventsState extends State<PortalEvents> {
                 SizedBox(
                   width: cardWidth,
                   child: _statCard(
-                    title: _activeType == 'Evento' ? 'Total de eventos' : _activeType == 'Exposición' ? 'Total de foros' : 'Total de talleres',
+                    title: _activeType == 'Evento' ? 'Total de eventos' : _activeType == 'Exposición' ? 'Total de foros' : _activeType == 'Curso' ? 'Total de cursos' : 'Total de talleres',
                     value: total,
                     subtitle: 'Registrados en el sistema',
                     icon: Icons.school_outlined,
@@ -951,6 +928,7 @@ class _EventDetailState extends State<EventDetail> {
   Map<String, dynamic>? _event;
 
   String? _error;
+  Map<String, dynamic>? _myEnrollment;
 
   bool _busy = false;
 
@@ -982,8 +960,22 @@ class _EventDetailState extends State<EventDetail> {
       if (mounted) {
         setState(() {
           _event = data;
+          _myEnrollment = null;
           _error = null;
         });
+      }
+      if (!widget.adminMode && data['ya_inscrito'] == true) {
+        try {
+          final history = await PortalApi.myEnrollments();
+          final macro = PortalApi.apiType(data['tipo']) == 'evento';
+          final entries = records(history[macro ? 'eventos' : 'actividades']);
+          final entry = entries.where((item) =>
+              item[macro ? 'macro_evento_id' : 'actividad_id'] == widget.id.toString() &&
+              item['estado_inscripcion'] != 'cancelada').firstOrNull;
+          if (mounted) setState(() => _myEnrollment = entry);
+        } catch (_) {
+          // Keep the activity available if its separate enrollment request fails.
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -1010,9 +1002,65 @@ class _EventDetailState extends State<EventDetail> {
 
   // REGISTRAR O CANCELAR ASISTENCIA
 
-  void _attend() {
-    if (widget.adminMode || _busy || _event?['puede_inscribirse'] != true) return;
-    notice(context, 'La conexión de inscripciones está pendiente.');
+  Future<void> _attend() async {
+    final event = _event;
+    if (widget.adminMode || _busy || event == null ||
+        event['puede_inscribirse'] != true) return;
+    final macro = PortalApi.apiType(event['tipo']) == 'evento';
+    if (macro && PortalApi.apiState(event['estado']) != 'publicado') return;
+
+    setState(() => _busy = true);
+    try {
+      Map<String, dynamic>? selection = {};
+      if (!macro) {
+        final options = await PortalApi.enrollmentOptions(widget.id);
+        if (!mounted) return;
+        selection = await enrollmentSelection(context, options);
+      }
+      if (!mounted || selection == null) return;
+      final receipt = await PortalApi.enroll(
+        widget.id, macro: macro, selection: selection,
+      );
+      if (!mounted) return;
+      await _load();
+      if (!mounted) return;
+      final code = enrollmentFolio(receipt['folio']);
+      final parentCode = enrollmentFolio(receipt['folio_evento_padre']);
+      final enrolledInParent = receipt['auto_inscrito_evento_padre'] == true;
+      final viewEnrollments = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Inscripción confirmada'),
+          content: Text([
+            enrollmentStatus(receipt['estado']),
+            if (code != null) 'Folio: $code',
+            if (enrolledInParent) 'También te inscribimos automáticamente al evento padre.',
+            if (enrolledInParent && parentCode != null) 'Folio del evento: $parentCode',
+          ].join('\n')),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('Cerrar')),
+            FilledButton(onPressed: () => Navigator.pop(dialogContext, true),
+                child: const Text('Mis inscripciones')),
+          ],
+        ),
+      );
+      if (mounted && viewEnrollments == true) {
+        await Navigator.push(context, MaterialPageRoute(
+          builder: (_) => const MyEnrollmentsPage(),
+        ));
+        if (mounted) await _load();
+      }
+    } catch (error) {
+      if (!mounted) return;
+      notice(context, errorText(error));
+      if (error is PortalRequestError &&
+          const {'ya_inscrito_evento', 'ya_inscrito_actividad', 'cupo_lleno'}.contains(error.code)) {
+        await _load();
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   // ENVIAR SOLICITUD
@@ -1137,6 +1185,7 @@ class _EventDetailState extends State<EventDetail> {
         id: sub['id'],
         type: sub['tipo'],
         adminMode: widget.adminMode,
+        originalRole: widget.originalRole,
       ),
     ));
     if (mounted) await _load();
@@ -1164,7 +1213,10 @@ class _EventDetailState extends State<EventDetail> {
     final tipo = _activityLabel(e['tipo']);
 
     final full = e['cupo_ilimitado'] != true && e['disponibles'] == 0;
-    final canEnroll = e['puede_inscribirse'] == true;
+    final isMacro = PortalApi.apiType(e['tipo']) == 'evento';
+    final alreadyEnrolled = e['ya_inscrito'] == true;
+    final canEnroll = e['puede_inscribirse'] == true && !alreadyEnrolled &&
+        (!isMacro || PortalApi.apiState(e['estado']) == 'publicado');
 
     final isAdmin = widget.adminMode;
     final useSummaryStrip = _usesActivityCards(tipo);
@@ -1219,8 +1271,7 @@ class _EventDetailState extends State<EventDetail> {
           const Text('Cupo: ilimitado'),
         if (capacity > 0 && !unlimited)
           Text('Cupo: $capacity personas'),
-        if ((isAdmin || e['es_encargado'] == true) &&
-            e['pin_asistencia'] != null &&
+        if (e['pin_asistencia'] != null &&
             e['pin_asistencia'].toString().isNotEmpty)
           detailItem(Icons.lock_outline, 'PIN de asistencia: ${e['pin_asistencia']}'),
         if (e['puntos_xp'] != null && (isAdmin || e['genera_xp'] == true))
@@ -1237,10 +1288,10 @@ class _EventDetailState extends State<EventDetail> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
 
           children: [
-            if (useSummaryStrip && _coverUri(e['portada_url']) != null) ...[
+            if (useSummaryStrip) ...[
               ClipRRect(
                 borderRadius: BorderRadius.circular(14),
-                child: _EventCover(url: e['portada_url'], ratio: 3),
+                child: ActivityCover(url: e['portada_url'], ratio: 3),
               ),
               const SizedBox(height: 20),
             ],
@@ -1475,11 +1526,36 @@ class _EventDetailState extends State<EventDetail> {
                 ]
                 // BOTONES EXCLUSIVOS DE PARTICIPANTES
                 else ...[
-                  FilledButton.icon(
-                    onPressed: _busy || !canEnroll ? null : _attend,
-                    icon: const Icon(Icons.event_available),
-                    label: const Text('Inscribirme'),
-                  ),
+                  if (_myEnrollment?['puede_hacer_checkin'] == true)
+                    FilledButton.icon(
+                      onPressed: _busy ? null : () async {
+                        await Navigator.push(context, MaterialPageRoute(
+                          builder: (_) => CheckinPage(id: widget.id, initial: _myEnrollment!),
+                        ));
+                        if (mounted) await _load();
+                      },
+                      icon: const Icon(Icons.location_on_outlined),
+                      label: const Text('Registrar asistencia'),
+                    ),
+                  if (alreadyEnrolled)
+                    OutlinedButton.icon(
+                      onPressed: _busy ? null : () async {
+                        await Navigator.push(context, MaterialPageRoute(
+                          builder: (_) => const MyEnrollmentsPage(),
+                        ));
+                        if (mounted) await _load();
+                      },
+                      icon: const Icon(Icons.assignment_turned_in_outlined),
+                      label: Text(enrollmentStatus(
+                        _myEnrollment?['estado_inscripcion'] ?? e['mi_estado_inscripcion'],
+                      )),
+                    )
+                  else
+                    FilledButton.icon(
+                      onPressed: _busy || !canEnroll ? null : _attend,
+                      icon: const Icon(Icons.event_available),
+                      label: Text(isMacro ? 'Inscribirme al evento' : 'Inscribirme'),
+                    ),
                 ],
                 if (e['puede_gestionar_solicitudes'] == true)
                   OutlinedButton.icon(
@@ -1501,7 +1577,19 @@ class _EventDetailState extends State<EventDetail> {
               ],
             ),
 
-            if (!isAdmin && !canEnroll &&
+            if (enrollmentFolio(_myEnrollment?['folio']) case final code?)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: SelectableText('Folio: $code'),
+              ),
+
+            if (!isAdmin && isMacro && PortalApi.apiState(e['estado']) == 'reclutando')
+              Padding(
+                padding: const EdgeInsets.only(top: 14),
+                child: muted('Convocatoria abierta. Podrás inscribirte cuando se publique el evento.'),
+              ),
+
+            if (!isAdmin && !canEnroll && !alreadyEnrolled &&
                 (e['motivo_bloqueo']?.toString().isNotEmpty ?? false))
               Padding(
                 padding: const EdgeInsets.only(top: 14),
@@ -1572,9 +1660,6 @@ class _EventEditorState extends State<EventEditor> {
   late final TextEditingController _pin;
 
   final _coverUrl = TextEditingController();
-  Uint8List? _coverBytes;
-  bool _coverFromLink = false;
-  bool _pickingCover = false;
 
   final _search = TextEditingController();
 
@@ -1609,8 +1694,7 @@ class _EventEditorState extends State<EventEditor> {
   String? _error;
 
   bool get _permitePin =>
-      _type == 'Taller' ||
-      _type == 'Exposición';
+      const {'taller', 'foro'}.contains(PortalApi.apiType(_type));
 
   void _generarPin() {
     final random = Random.secure();
@@ -1623,8 +1707,7 @@ class _EventEditorState extends State<EventEditor> {
 
     final e = widget.event;
 
-    _coverUrl.text = _coverUri(e?['portada_url'])?.toString() ?? '';
-    _coverFromLink = _coverUrl.text.isNotEmpty;
+    _coverUrl.text = coverUri(e?['portada_url'])?.toString() ?? '';
 
     _unlimited = e?['cupo_ilimitado'] == true;
 
@@ -2291,6 +2374,7 @@ class _EventEditorState extends State<EventEditor> {
     }
 
     final state = _state;
+    final cover = _coverUrl.text.trim();
 
     if (_type != 'Curso' && _endDate != null && (!_hasStartDate || _endDate!.isBefore(_date))) {
       notice(context, 'Selecciona una fecha inicial y una fecha final igual o posterior.');
@@ -2331,6 +2415,7 @@ class _EventEditorState extends State<EventEditor> {
         'tipo': _type,
 
         'estado': state,
+        'portada_url': cover.isEmpty ? null : cover,
         'dificultad': _difficulty,
 
         if (_permitePin && _pin.text.trim().isNotEmpty)
@@ -2417,6 +2502,8 @@ class _EventEditorState extends State<EventEditor> {
       if (mounted) {
         Navigator.pop(context, _type);
       }
+    } on PublicationPinRequired {
+      if (mounted) notice(context, 'Ingresa un PIN de 6 dígitos para publicar.');
     } catch (e) {
       if (mounted) {
         notice(context, errorText(e));
@@ -2430,99 +2517,43 @@ class _EventEditorState extends State<EventEditor> {
 
   // DISEÑO PRINCIPAL
 
-  Future<void> _pickCover() async {
-    setState(() => _pickingCover = true);
-    try {
-      final file = await openFile(acceptedTypeGroups: const [
-        XTypeGroup(
-          label: 'Imágenes',
-          extensions: ['jpg', 'jpeg', 'png', 'webp'],
-          mimeTypes: ['image/jpeg', 'image/png', 'image/webp'],
-          uniformTypeIdentifiers: ['public.image'],
-        ),
-      ]);
-      if (!mounted || file == null) return;
-      if (await file.length() > 5 * 1024 * 1024) {
-        if (mounted) notice(context, 'Selecciona una imagen de hasta 5 MB.');
-        return;
-      }
-      final bytes = await file.readAsBytes();
-      if (!mounted) return;
-      setState(() {
-        _coverBytes = bytes;
-        _coverFromLink = false;
-        _coverUrl.clear();
-      });
-    } catch (_) {
-      if (mounted) notice(context, 'No se pudo abrir la imagen.');
-    } finally {
-      if (mounted) setState(() => _pickingCover = false);
-    }
-  }
-
   Widget _coverEditor() {
-    final invalidUrl = _coverUrl.text.trim().isNotEmpty &&
-        _coverUri(_coverUrl.text) == null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Text('Imagen de portada (opcional)',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 12),
-        Wrap(
-          spacing: 10,
-          runSpacing: 8,
-          children: [
-            OutlinedButton.icon(
-              onPressed: _pickingCover ? null : _pickCover,
-              icon: const Icon(Icons.upload_file_outlined),
-              label: const Text('Subir imagen'),
-            ),
-            OutlinedButton.icon(
-              onPressed: _pickingCover ? null : () {
-                setState(() {
-                  _coverFromLink = true;
-                  _coverBytes = null;
-                });
-              },
-              icon: const Icon(Icons.link),
-              label: const Text('Usar enlace'),
-            ),
-          ],
-        ),
-        if (_coverFromLink) ...[
-          const SizedBox(height: 12),
-          TextField(
-            controller: _coverUrl,
-            keyboardType: TextInputType.url,
-            onChanged: (_) => setState(() {}),
-            decoration: InputDecoration(
-              labelText: 'URL de la imagen',
-              hintText: 'https://…',
-              errorText: invalidUrl ? 'Ingresa un enlace HTTPS válido.' : null,
-            ),
+        TextFormField(
+          controller: _coverUrl,
+          enabled: !_saving,
+          maxLength: 500,
+          keyboardType: TextInputType.url,
+          onChanged: (_) => setState(() {}),
+          decoration: const InputDecoration(
+            labelText: 'URL de portada (opcional)',
+            hintText: 'https://…',
+            prefixIcon: Icon(Icons.link),
           ),
-        ],
+          validator: (value) {
+            final url = value?.trim() ?? '';
+            if (url.length > 500) return 'Usa hasta 500 caracteres.';
+            if (url.isNotEmpty && coverUri(url) == null) {
+              return 'Ingresa un enlace HTTP o HTTPS válido.';
+            }
+            return null;
+          },
+        ),
         const SizedBox(height: 12),
         const Text('Vista previa en el catálogo'),
         const SizedBox(height: 8),
         ClipRRect(
           borderRadius: BorderRadius.circular(14),
-          child: _EventCover(url: _coverUrl.text, bytes: _coverBytes),
+          child: ActivityCover(url: _coverUrl.text),
         ),
-        if (_coverBytes != null || _coverUrl.text.isNotEmpty)
+        if (_coverUrl.text.isNotEmpty)
           TextButton.icon(
-            onPressed: _pickingCover ? null : () {
-              setState(() {
-                _coverBytes = null;
-                _coverUrl.clear();
-              });
-            },
+            onPressed: _saving ? null : () => setState(_coverUrl.clear),
             icon: const Icon(Icons.delete_outline),
             label: const Text('Quitar portada'),
           ),
-        const SizedBox(height: 8),
-        muted('Vista previa local. El evento se guarda sin cambios de portada.'),
       ],
     );
   }
@@ -3018,11 +3049,11 @@ class _EventEditorState extends State<EventEditor> {
                   ),
                   validator: (value) {
                     final pin = value?.trim() ?? '';
-                    if (pin.isEmpty) {
-                      return (widget.event?['pin_asistencia']?.toString().isNotEmpty ?? false)
-                          ? 'Introduce el PIN existente o genera uno nuevo'
-                          : null;
+                    if (pin.isEmpty &&
+                        (_state == 'Publicado' || _state == 'En curso')) {
+                      return 'Ingresa un PIN de 6 dígitos para publicar.';
                     }
+                    if (pin.isEmpty) return null;
                     if (!RegExp(r'^\d{6}$').hasMatch(pin)) {
                       return 'El PIN debe tener 6 dígitos';
                     }
@@ -3136,7 +3167,7 @@ class _EventEditorState extends State<EventEditor> {
                   builder: (ctx, c) {
                     final isEvent = _type == 'Evento';
                     final side = isEvent ? _coverEditor() : people;
-                    final mainFields = !isEvent && _usesActivityCards(_type)
+                    final mainFields = !isEvent
                         ? Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [

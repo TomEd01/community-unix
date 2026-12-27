@@ -1,3 +1,4 @@
+import '../portal/folios.dart';
 import '../backend_config.dart';
 import '../theme/unix_role_brand.dart';
 import '../theme/unix_theme.dart';
@@ -74,6 +75,7 @@ class _InstructorPageState extends State<InstructorPage> {
     'Mis clases',
     'Comunidad',
     'Mi perfil',
+    'Verificar folios',
   ];
 
   static const _icons = [
@@ -85,6 +87,7 @@ class _InstructorPageState extends State<InstructorPage> {
     Icons.school_rounded,
     Icons.groups_rounded,
     Icons.person_rounded,
+    Icons.fact_check_outlined,
   ];
 
   @override
@@ -770,6 +773,9 @@ class _InstructorPageState extends State<InstructorPage> {
         return InstructorPerfilPage(
           key: ValueKey(_profileVersion),
         );
+
+      case 8:
+        return const VerifyFolioPage(embedded: true);
 
       default:
         return PortalDashboard(

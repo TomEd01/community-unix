@@ -18,6 +18,23 @@ class EventClosureConfirmation implements Exception {
   String toString() => 'Django requiere confirmar el cierre de las actividades.';
 }
 
+class PublicationPinRequired implements Exception {
+  const PublicationPinRequired();
+
+  @override
+  String toString() => 'Se requiere un PIN de 6 dígitos para publicar.';
+}
+
+class PortalRequestError implements Exception {
+  const PortalRequestError(this.status, this.payload);
+  final int status;
+  final Map<String, dynamic> payload;
+  Object? get code => payload['codigo'];
+
+  @override
+  String toString() => '${payload['error'] ?? payload['detail'] ?? 'HTTP $status: $payload'}';
+}
+
 class PortalApi {
   static const useExamples = bool.fromEnvironment(
     'PORTAL_EJEMPLOS',
@@ -94,7 +111,15 @@ class PortalApi {
         decoded['codigo'] == 'confirmacion_cierre_requerida') {
       throw EventClosureConfirmation(records(decoded['actividades_afectadas']));
     }
+    if (response.statusCode == 400 &&
+        decoded is Map &&
+        decoded['codigo'] == 'pin_requerido_para_publicar') {
+      throw const PublicationPinRequired();
+    }
     if (response.statusCode < 200 || response.statusCode >= 300) {
+      if (decoded is Map) {
+        throw PortalRequestError(response.statusCode, Map<String, dynamic>.from(decoded));
+      }
       throw Exception(
         'HTTP ${response.statusCode}: ${decoded ?? 'Error de conexión'}',
       );
@@ -219,6 +244,21 @@ class PortalApi {
     return adminRecord(Map<String, dynamic>.from(await adminRequest(path) as Map));
   }
 
+  static Future<Map<String, dynamic>> enrollmentOptions(Object id) async =>
+      Map<String, dynamic>.from(await adminRequest('/actividades/$id/opciones-lista/') as Map);
+
+  static Future<Map<String, dynamic>> enroll(
+    Object id, {required bool macro, required Map<String, dynamic> selection}
+  ) async {
+    final resource = macro ? 'eventos' : 'actividades';
+    return Map<String, dynamic>.from(await adminRequest(
+      '/$resource/$id/inscribirse/', method: 'POST', data: selection,
+    ) as Map);
+  }
+
+  static Future<Map<String, dynamic>> myEnrollments() async =>
+      Map<String, dynamic>.from(await adminRequest('/mis-inscripciones/') as Map);
+
   static Future<String> originalRole() async {
     final profile = await adminRequest('/api/auth/perfil/me/');
     return (profile['rol'] ?? profile['Rol'] ?? '').toString().trim().toLowerCase();
@@ -285,7 +325,9 @@ class PortalApi {
         'puntos_xp': data['puntos_xp'],
       if (data.containsKey('contenido_bloques'))
         'contenido_bloques': data['contenido_bloques'],
-      if (data.containsKey('pin_asistencia'))
+      if (data.containsKey('portada_url')) 'portada_url': data['portada_url'],
+      if ((type == 'foro' || type == 'taller') &&
+          data.containsKey('pin_asistencia'))
         'pin_asistencia': data['pin_asistencia'],
     };
   }
@@ -306,6 +348,8 @@ class PortalApi {
             'fecha_inicio': data['fecha'],
             'fecha_fin': data['fecha_fin'],
             'lugar': data['lugar'],
+            if (data.containsKey('portada_url'))
+              'portada_url': data['portada_url'],
             if (id != null && data['confirmar_cierre_activas'] == true)
               'confirmar_cierre_activas': true,
             if (id == null)
