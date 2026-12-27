@@ -1,7 +1,8 @@
 from django.db import transaction, IntegrityError
 from django.utils import timezone
 from rest_framework import status
-import hmac
+from datetime import timedelta
+import hmac, uuid
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
 from django.db.models import Q, Count, Prefetch
@@ -10,7 +11,7 @@ from rest_framework.response import Response
 from accounts.permissions import EsSuperAdmin
 from accounts.models import Usuario, Instructor, Alumno, Externo, HorarioClase
 from .catalogos import LUGARES_ITC
-from .models import MacroEvento, Actividad, ActividadResponsable, ActividadExpositor, SolicitudExpositor, Notificacion, InvitacionExpositor, AsistenciaActividad, Folio, InscripcionMacro
+from .models import MacroEvento, Actividad, ActividadResponsable, ActividadExpositor, SolicitudExpositor, Notificacion, InvitacionExpositor, AsistenciaActividad, Folio, InscripcionMacro, AsistenciaCorreccion, HistorialXP
 from .serializers import (
     SuperAdminMacroEventoSerializer,
     SuperAdminActividadSerializer,
@@ -30,7 +31,9 @@ from .serializers import (
     CambiarListaInscripcionSerializer,
     CheckinPinSerializer,
     CheckinGpsSerializer,
-    REGEX_PIN_6_DIGITOS
+    REGEX_PIN_6_DIGITOS,
+    CorregirAsistenciaSerializer,
+    ReversionXPSerializer,
 )
 from .folios import (
     revocar_folios_actividades,
@@ -75,12 +78,20 @@ from .permissions import (
     puede_gestionar_actividad,
     puede_ver_pin_actividad,
     EsInstructorOSuperAdmin,
+    obtener_alcance_listas_asistencia,
+    puede_corregir_asistencia,
+    ventana_operativa_24h_abierta,
 )
 from .asistencia_utils import (
     MAX_INTENTOS_GPS,
     MAX_INTENTOS_PIN,
     calcular_distancia_haversine_m,
     evaluar_ventana_checkin,
+)
+from .servicios_cierre import (
+    HORAS_VENTANA_CIERRE,
+    cerrar_asistencia_actividad_si_vencio,
+    cerrar_asistencias_vencidas_de_usuario,
 )
 
 CONTENEDOR_GENERAL_TITULO = "Actividades Generales UNIX"
@@ -499,6 +510,36 @@ def serializar_macro_evento(ev, subeventos_filtrados=None, usuario=None, incluir
         data["motivo_bloqueo"] = motivo_bloqueo
 
     return data
+
+def _serializar_fila_asistencia_expositor(asist):
+    """DEC-011 / DEC-042: Serializer minimalista estricto de 4 campos para Expositor aprobado."""
+    return {
+        "asistencia_id": str(asist.id),
+        "nombre_completo": asist.usuario.nombre_completo,
+        "numero_control": obtener_numero_control_usuario(asist.usuario) or "Sin ID",
+        "estado": asist.estado,
+    }
+
+
+def _serializar_fila_asistencia_completa(asist, puede_corregir_lista):
+    return {
+        "asistencia_id": str(asist.id),
+        "usuario_id": asist.usuario_id,
+        "nombre_completo": asist.usuario.nombre_completo,
+        "email": asist.usuario.email,
+        "rol": asist.usuario.rol,
+        "numero_control": obtener_numero_control_usuario(asist.usuario) or "Sin ID",
+        "estado": asist.estado,
+        "metodo": asist.metodo,
+        "asistio_at": asist.asistio_at,
+        "distancia_metros": asist.distancia_metros,
+        "intentos_pin": asist.intentos_pin,
+        "intentos_gps": asist.intentos_gps,
+        "pin_validado": asist.pin_validado_at is not None,
+        "gps_validado": asist.gps_validado_at is not None,
+        "por_cuenta_propia": asist.por_cuenta_propia,
+        "puede_corregir": puede_corregir_lista,
+    }
 
 def crear_notificacion_idempotente(usuario, tipo, titulo, mensaje, clave_idempotencia, actividad=None, macro_evento=None):
     """Registra una notificación interna evitando duplicados mediante clave_idempotencia."""
@@ -1514,6 +1555,8 @@ class SuperAdminActividadDetailView(APIView):
                 distinct=True,
             )
             ).get(id=actividad_id)
+            if cerrar_asistencia_actividad_si_vencio(actividad) is not None:
+                actividad.refresh_from_db()
         except Actividad.DoesNotExist:
             return Response({"error": "La actividad especificada no existe."}, status=status.HTTP_404_NOT_FOUND)
 
@@ -1535,6 +1578,20 @@ class SuperAdminActividadDetailView(APIView):
             ).get(id=actividad_id)
         except Actividad.DoesNotExist:
             return Response({"error": "La actividad especificada no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+        # Este bloque que evalúa cierre +24 h y protege cancelación tras cierre (409)
+        raw_estado_sol = normalizar_estado_actividad(request.data.get('estado')) if isinstance(request.data, dict) and 'estado' in request.data else None
+        if actividad.tipo in ('Taller', 'Foro'):
+            if cerrar_asistencia_actividad_si_vencio(actividad) is not None:
+                actividad.refresh_from_db()
+        if raw_estado_sol == 'cancelada' and actividad.asistencia_cerrada_at is not None:
+            return Response(
+                {
+                    "error": "Esta actividad ya cerró su ventana de +24 h y procesó XP; no puede cancelarse. Usa reversión compensatoria de XP si requieres un ajuste.",
+                    "codigo": "actividad_ya_cerrada_con_xp",
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
 
         if actividad.estado in ['finalizada', 'cancelada']:
             return Response(
@@ -1639,6 +1696,18 @@ class SuperAdminActividadDetailView(APIView):
         actividad.instructor_respaldo = respaldo_obj
 
         auto_rechazadas = 0
+
+        # Agrega la confirmación obligatoria al cancelar un Curso
+        motivo_cancelacion = (safe_data.get('motivo_cancelacion') or '').strip()
+        if estado_anterior != 'cancelada' and estado_final == 'cancelada' and tipo_final == 'Curso':
+            if not safe_data.get('confirmar_cancelacion_curso', False) or not motivo_cancelacion:
+                return Response(
+                    {
+                        "error": "Cancelar un Curso requiere confirmación explícita ('confirmar_cancelacion_curso: true') y un 'motivo_cancelacion' obligatorio.",
+                        "codigo": "confirmacion_cancelacion_curso_requerida",
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
         with transaction.atomic():
             actividad.save()
             sincronizar_responsables_actividad(actividad, resp_list, request.user)
@@ -1657,7 +1726,7 @@ class SuperAdminActividadDetailView(APIView):
             if estado_anterior != 'cancelada' and actividad.estado == 'cancelada':
                 revocar_folios_actividades(
                     [actividad.id],
-                    f"Actividad '{actividad.titulo}' cancelada.",
+                    motivo_cancelacion or f"Actividad '{actividad.titulo}' cancelada.",
                 )
 
         actividad = Actividad.objects.select_related(
@@ -1677,11 +1746,23 @@ class SuperAdminActividadDetailView(APIView):
         return Response(respuesta, status=status.HTTP_200_OK)
 
     def delete(self, request, actividad_id):
-        # Cancelación lógica de la Actividad (prohibido borrado físico de historial)."""
+        # Cancelación lógica de la Actividad (prohibido borrado físico de historial).
         try:
             actividad = Actividad.objects.get(id=actividad_id)
         except Actividad.DoesNotExist:
             return Response({"error": "La actividad no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+        if actividad.tipo in ('Taller', 'Foro'):
+            if cerrar_asistencia_actividad_si_vencio(actividad) is not None:
+                actividad.refresh_from_db()
+            if actividad.asistencia_cerrada_at is not None:
+                return Response(
+                    {
+                        "error": "Esta actividad ya cerró su ventana de +24 h y procesó XP; no puede cancelarse. Usa reversión compensatoria de XP si requieres un ajuste.",
+                        "codigo": "actividad_ya_cerrada_con_xp",
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
 
         if actividad.estado in ['finalizada', 'cancelada']:
             return Response(
@@ -1689,12 +1770,25 @@ class SuperAdminActividadDetailView(APIView):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
+        payload_del = request.data if isinstance(request.data, dict) else {}
+        motivo_cancelacion = str(payload_del.get('motivo_cancelacion') or '').strip()
+        if actividad.tipo == 'Curso':
+            confirmado = bool(payload_del.get('confirmar_cancelacion_curso', False))
+            if not confirmado or not motivo_cancelacion:
+                return Response(
+                    {
+                        "error": "Cancelar un Curso requiere confirmación explícita ('confirmar_cancelacion_curso: true') y un 'motivo_cancelacion' obligatorio.",
+                        "codigo": "confirmacion_cancelacion_curso_requerida",
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+
         actividad.estado = 'cancelada'
         actividad.save(update_fields=['estado'])
         caducar_invitaciones_activas_de_actividades([actividad.id])
         revocar_folios_actividades(
             [actividad.id],
-            f"Actividad '{actividad.titulo}' cancelada.",
+            motivo_cancelacion or f"Actividad '{actividad.titulo}' cancelada.",
         )
 
         return Response(
@@ -1971,6 +2065,8 @@ class DetalleActividadPublicaView(APIView):
         user = request.user
         try:
             actividad = queryset_actividades_visibles(user).get(id=actividad_id)
+            if cerrar_asistencia_actividad_si_vencio(actividad) is not None:
+                actividad = queryset_actividades_visibles(user).get(id=actividad_id)
         except Actividad.DoesNotExist:
             return Response(
                 {"error": "La actividad no existe o no tienes permiso para verla."},
@@ -2878,7 +2974,9 @@ class VerificarFolioView(APIView):
                 {"error": f"No se encontró ningún folio con el código '{codigo_normalizado}'.", "codigo": "folio_no_encontrado"},
                 status=status.HTTP_404_NOT_FOUND,
             )
-
+        if folio.actividad_id:
+            if cerrar_asistencia_actividad_si_vencio(folio.actividad) is not None:
+                folio.actividad.refresh_from_db()
         return Response(
             serializar_folio(folio, incluir_miembro=True),
             status=status.HTTP_200_OK,
@@ -3810,4 +3908,536 @@ class CheckinGpsView(APIView):
                 "pasa_a_revision_manual": pasa_manual,
             },
             status=status.HTTP_400_BAD_REQUEST,
+        )
+
+class ListasAsistenciaActividadView(APIView):
+    """
+    BE-09: Devuelve listas de asistencia sin duplicar registros y con aislamiento por rol:
+    - Super Admin: todas las listas específicas + lista general.
+    - Responsable: solo sus propias listas específicas + lista general (anti-BOLA).
+    - Expositor aprobado (dentro de +24 h): SOLO lista general con 4 campos mínimos.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, actividad_id):
+        actividad = (
+            Actividad.objects.select_related(
+                'macro_evento', 'instructor__usuario', 'instructor_respaldo__usuario'
+            )
+            .prefetch_related(
+                obtener_prefetch_expositores(),
+                obtener_prefetch_responsables(),
+            )
+            .filter(id=actividad_id)
+            .first()
+        )
+        if actividad is None:
+            return Response({"error": "La actividad no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+        ahora = timezone.now()
+        if cerrar_asistencia_actividad_si_vencio(actividad, ahora=ahora) is not None:
+            actividad.refresh_from_db()
+
+        permitido, alcance, cod_err = obtener_alcance_listas_asistencia(
+            request.user, actividad, ahora=ahora
+        )
+        if not permitido:
+            msg = (
+                "Tu acceso operativo como expositor a la lista de asistencia venció al cerrar la ventana de +24 h."
+                if cod_err == 'acceso_operativo_expositor_expirado'
+                else "No tienes permiso para consultar las listas de asistencia de esta actividad."
+            )
+            return Response({"error": msg, "codigo": cod_err}, status=status.HTTP_403_FORBIDDEN)
+
+        asistencias = list(
+            AsistenciaActividad.objects.filter(actividad=actividad)
+            .exclude(estado='cancelada')
+            .select_related(
+                'usuario__alumno',
+                'usuario__instructor',
+                'usuario__externo',
+                'instructor_lista',
+                'horario_lista',
+            )
+            .order_by('usuario__nombre_completo', 'id')
+        )
+
+        ventana_hasta = (
+            actividad.fecha_fin + timedelta(hours=HORAS_VENTANA_CIERRE)
+            if actividad.fecha_fin
+            else None
+        )
+        asistencia_cerrada = actividad.asistencia_cerrada_at is not None
+        puede_corregir = ventana_operativa_24h_abierta(actividad, ahora=ahora)
+
+        if alcance == 'expositor_general':
+            filas_generales = [
+                _serializar_fila_asistencia_expositor(a)
+                for a in asistencias
+                if a.por_cuenta_propia or a.instructor_lista_id is None
+            ]
+            return Response(
+                {
+                    "actividad_id": str(actividad.id),
+                    "actividad_titulo": actividad.titulo,
+                    "alcance": alcance,
+                    "asistencia_cerrada": asistencia_cerrada,
+                    "asistencia_cerrada_at": actividad.asistencia_cerrada_at,
+                    "ventana_correccion_hasta": ventana_hasta,
+                    "puede_corregir": puede_corregir,
+                    "total_lista_general": len(filas_generales),
+                    "lista_general": filas_generales,
+                },
+                status=status.HTTP_200_OK,
+            )
+
+        lista_general = []
+        grupos_especificos = {}
+
+        for asist in asistencias:
+            es_general = bool(asist.por_cuenta_propia or asist.instructor_lista_id is None)
+            if es_general:
+                lista_general.append(_serializar_fila_asistencia_completa(asist, puede_corregir))
+                continue
+
+            # Anti-BOLA: un instructor responsable nunca ve listas específicas de otro instructor
+            if alcance == 'responsable' and asist.instructor_lista_id != request.user.id:
+                continue
+
+            llave = (
+                asist.instructor_lista_id,
+                asist.instructor_lista_nombre or '',
+                asist.materia_lista or '',
+                asist.horario_lista_texto or '',
+            )
+            if llave not in grupos_especificos:
+                grupos_especificos[llave] = {
+                    "instructor_usuario_id": asist.instructor_lista_id,
+                    "instructor_nombre": asist.instructor_lista_nombre,
+                    "materia": asist.materia_lista,
+                    "horario": asist.horario_lista_texto,
+                    "horario_lista_id": asist.horario_lista_id,
+                    "puede_corregir": puede_corregir,
+                    "asistentes": [],
+                }
+            grupos_especificos[llave]["asistentes"].append(
+                _serializar_fila_asistencia_completa(asist, puede_corregir)
+            )
+
+        listas_especificas_out = []
+        for grp in grupos_especificos.values():
+            grp["total"] = len(grp["asistentes"])
+            listas_especificas_out.append(grp)
+
+        return Response(
+            {
+                "actividad_id": str(actividad.id),
+                "actividad_titulo": actividad.titulo,
+                "alcance": alcance,
+                "asistencia_cerrada": asistencia_cerrada,
+                "asistencia_cerrada_at": actividad.asistencia_cerrada_at,
+                "ventana_correccion_hasta": ventana_hasta,
+                "puede_corregir": puede_corregir,
+                "total_listas_especificas": len(listas_especificas_out),
+                "listas_especificas": listas_especificas_out,
+                "total_lista_general": len(lista_general),
+                "lista_general": lista_general,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+class MisExposicionesView(APIView):
+    """
+    DEC-044 / PD-019: Historial personal permanente en solo lectura para usuarios
+    que han participado como expositores, sin exponer datos de terceros.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        registros = (
+            ActividadExpositor.objects.filter(usuario=request.user)
+            .select_related('actividad__macro_evento', 'solicitud')
+            .order_by('-asignado_at')
+        )
+        resultado = []
+        for reg in registros:
+            act = reg.actividad
+            es_subevento = bool(act.macro_evento and act.macro_evento.titulo != CONTENEDOR_GENERAL_TITULO)
+            resultado.append({
+                "expositor_registro_id": reg.id,
+                "actividad_id": str(act.id),
+                "titulo": act.titulo,
+                "evento_padre_id": str(act.macro_evento_id) if es_subevento else None,
+                "evento_padre_titulo": act.macro_evento.titulo if es_subevento else None,
+                "tipo": tipo_para_frontend(act.tipo),
+                "fecha_inicio": act.fecha_inicio,
+                "fecha_fin": act.fecha_fin,
+                "estado_actividad": estado_actividad_para_frontend(act.estado),
+                "origen": reg.origen,
+                "tema_propuesto": reg.solicitud.tema_propuesto if reg.solicitud_id else None,
+                "rol": "Expositor",
+                "cuenta_para_cinco_exposiciones": act.tipo in ('Taller', 'Foro') and act.estado == 'finalizada',
+                "asignado_at": reg.asignado_at,
+            })
+        return Response(resultado, status=status.HTTP_200_OK)
+
+class CorregirAsistenciaView(APIView):
+    """
+    BE-09: Corrección manual auditable dentro de +24 h.
+    Preserva intactos el método y evidencia de check-in automático y registra siempre
+    una fila inmutable en asistencia_correcciones.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def patch(self, request, asistencia_id):
+        serializer = CorregirAsistenciaSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        estado_nuevo = serializer.validated_data['estado']
+        motivo = serializer.validated_data.get('motivo', '')
+
+        asist_ref = (
+            AsistenciaActividad.objects.select_related('actividad')
+            .filter(id=asistencia_id)
+            .first()
+        )
+        if asist_ref is None:
+            return Response({"error": "El registro de asistencia no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+        ahora = timezone.now()
+        cerrar_asistencia_actividad_si_vencio(asist_ref.actividad, ahora=ahora)
+
+        with transaction.atomic():
+            actividad = Actividad.objects.select_for_update().get(id=asist_ref.actividad_id)
+            asistencia = AsistenciaActividad.objects.select_for_update().get(id=asistencia_id)
+            asistencia.actividad = actividad
+
+            if actividad.asistencia_cerrada_at is not None:
+                return Response(
+                    {
+                        "error": "La ventana de +24 h ya cerró y la lista está congelada.",
+                        "codigo": "ventana_correccion_cerrada",
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            if asistencia.estado == 'cancelada':
+                return Response(
+                    {
+                        "error": "No se puede corregir una inscripción cancelada por el alumno.",
+                        "codigo": "asistencia_cancelada_no_corregible",
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            permitido, cod_err = puede_corregir_asistencia(request.user, asistencia, ahora=ahora)
+            if not permitido:
+                mensajes_err = {
+                    'ventana_correccion_cerrada': "La ventana de +24 h para correcciones ya venció.",
+                    'lista_de_otro_instructor': "No puedes corregir asistencias pertenecientes a la lista específica de otro instructor.",
+                    'expositor_solo_lista_general': "Como expositor solo puedes corregir asistencias de la lista general.",
+                    'sin_permiso_correccion': "No tienes permiso para corregir asistencias en esta actividad.",
+                }
+                return Response(
+                    {"error": mensajes_err.get(cod_err, "Acceso denegado."), "codigo": cod_err},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            estado_anterior = asistencia.estado
+            if estado_anterior == 'asistido' and estado_nuevo == 'ausente' and not motivo:
+                return Response(
+                    {
+                        "error": "Debes indicar un motivo obligatorio al retirar una asistencia confirmada.",
+                        "codigo": "motivo_obligatorio_para_retiro",
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            if estado_anterior == estado_nuevo:
+                return Response(
+                    {
+                        "error": f"La asistencia ya se encuentra en estado '{estado_nuevo}'.",
+                        "codigo": "estado_sin_cambios",
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            campos_update = ['estado']
+            if estado_nuevo == 'asistido':
+                if asistencia.metodo == 'inscripcion':
+                    asistencia.metodo = 'manual'
+                    asistencia.registrada_por = request.user
+                    asistencia.asistio_at = ahora
+                    campos_update.extend(['metodo', 'registrada_por', 'asistio_at'])
+                elif asistencia.metodo == 'manual':
+                    asistencia.registrada_por = request.user
+                    asistencia.asistio_at = ahora
+                    campos_update.extend(['registrada_por', 'asistio_at'])
+                elif asistencia.metodo == 'check_in' and asistencia.asistio_at is None:
+                    asistencia.asistio_at = ahora
+                    campos_update.append('asistio_at')
+                asistencia.estado = 'asistido'
+            else:
+                # Retiro manual (-> 'ausente'): si nació por 'check_in', preservar íntegros metodo, GPS y PIN
+                if asistencia.metodo == 'inscripcion':
+                    asistencia.metodo = 'manual'
+                    asistencia.registrada_por = request.user
+                    campos_update.extend(['metodo', 'registrada_por'])
+                elif asistencia.metodo == 'manual':
+                    asistencia.registrada_por = request.user
+                    campos_update.append('registrada_por')
+                asistencia.estado = 'ausente'
+
+            asistencia.save(update_fields=campos_update)
+
+            correccion = AsistenciaCorreccion.objects.create(
+                asistencia=asistencia,
+                estado_anterior=estado_anterior,
+                estado_nuevo=estado_nuevo,
+                corregido_por=request.user,
+                motivo=motivo or None,
+            )
+
+        return Response(
+            {
+                "mensaje": "Asistencia actualizada y registrada en la bitácora de auditoría.",
+                "asistencia_id": str(asistencia.id),
+                "estado_anterior": estado_anterior,
+                "estado_nuevo": asistencia.estado,
+                "metodo": asistencia.metodo,
+                "correccion": {
+                    "correccion_id": str(correccion.id),
+                    "estado_anterior": correccion.estado_anterior,
+                    "estado_nuevo": correccion.estado_nuevo,
+                    "motivo": correccion.motivo,
+                    "corregido_por": request.user.nombre_completo,
+                    "created_at": correccion.created_at,
+                },
+            },
+            status=status.HTTP_200_OK,
+        )
+
+class HistorialCorreccionesAsistenciaView(APIView):
+    """BE-09: Consulta de auditoría inmutable de correcciones para Super Admin o responsable autorizado."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, asistencia_id):
+        asistencia = (
+            AsistenciaActividad.objects.select_related(
+                'actividad__instructor__usuario',
+                'actividad__instructor_respaldo__usuario',
+                'usuario',
+            )
+            .filter(id=asistencia_id)
+            .first()
+        )
+        if asistencia is None:
+            return Response({"error": "El registro de asistencia no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+        actividad = asistencia.actividad
+        if not puede_gestionar_actividad(request.user, actividad):
+            return Response(
+                {"error": "Solo Super Admin o un responsable autorizado pueden consultar la auditoría de correcciones."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        es_general = bool(asistencia.por_cuenta_propia or asistencia.instructor_lista_id is None)
+        if not request.user.is_superuser and not es_general and asistencia.instructor_lista_id != request.user.id:
+            return Response(
+                {
+                    "error": "No tienes permiso para consultar la auditoría de la lista específica de otro instructor.",
+                    "codigo": "lista_de_otro_instructor",
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        correcciones = (
+            AsistenciaCorreccion.objects.filter(asistencia=asistencia)
+            .select_related('corregido_por')
+            .order_by('-created_at')
+        )
+        return Response(
+            {
+                "asistencia_id": str(asistencia.id),
+                "estado_actual": asistencia.estado,
+                "metodo_original": asistencia.metodo,
+                "distancia_metros": asistencia.distancia_metros,
+                "pin_validado_at": asistencia.pin_validado_at,
+                "gps_validado_at": asistencia.gps_validado_at,
+                "correcciones": [
+                    {
+                        "correccion_id": str(c.id),
+                        "estado_anterior": c.estado_anterior,
+                        "estado_nuevo": c.estado_nuevo,
+                        "motivo": c.motivo,
+                        "corregido_por": c.corregido_por.nombre_completo,
+                        "corregido_por_id": c.corregido_por_id,
+                        "created_at": c.created_at,
+                    }
+                    for c in correcciones
+                ],
+            },
+            status=status.HTTP_200_OK,
+        )
+
+class SuperAdminReversionXPView(APIView):
+    """DEC-044 / PD-023: Inserta un movimiento compensatorio inmutable tipo 'reversion' en historial_xp."""
+    permission_classes = [IsAuthenticated, EsSuperAdmin]
+
+    def post(self, request):
+        serializer = ReversionXPSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        safe_data = serializer.validated_data
+
+        objetivo = Usuario.objects.filter(id=safe_data['usuario_id']).first()
+        if objetivo is None:
+            return Response({"error": "El usuario especificado no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+        actividad = None
+        if safe_data.get('actividad_id'):
+            actividad = Actividad.objects.filter(id=safe_data['actividad_id']).first()
+            if actividad is None:
+                return Response({"error": "La actividad especificada no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+        clave = safe_data.get('clave_idempotencia') or f"reversion_admin:{objetivo.id}:{uuid.uuid4().hex[:16]}"
+
+        movimiento, creado = HistorialXP.objects.get_or_create(
+            clave_idempotencia=clave,
+            defaults={
+                "usuario": objetivo,
+                "cantidad": safe_data['cantidad'],
+                "tipo": "reversion",
+                "referencia_tipo": "actividad" if actividad else "ajuste_admin",
+                "referencia_id": actividad.id if actividad else None,
+                "descripcion": safe_data['motivo'],
+                "creado_por": request.user,
+            },
+        )
+
+        resumen_nivel = obtener_resumen_nivel_usuario(objetivo)
+        return Response(
+            {
+                "mensaje": (
+                    "Reversión compensatoria de XP registrada correctamente."
+                    if creado
+                    else "Esta clave de idempotencia ya había sido aplicada previamente."
+                ),
+                "creado": creado,
+                "movimiento": {
+                    "movimiento_id": str(movimiento.id),
+                    "usuario_id": movimiento.usuario_id,
+                    "cantidad": movimiento.cantidad,
+                    "tipo": movimiento.tipo,
+                    "referencia_tipo": movimiento.referencia_tipo,
+                    "referencia_id": str(movimiento.referencia_id) if movimiento.referencia_id else None,
+                    "clave_idempotencia": movimiento.clave_idempotencia,
+                    "descripcion": movimiento.descripcion,
+                    "created_at": movimiento.created_at,
+                },
+                "nivel_actual": resumen_nivel,
+            },
+            status=status.HTTP_201_CREATED if creado else status.HTTP_200_OK,
+        )
+
+class MisNotificacionesView(APIView):
+    """BE-09: Lista notificaciones del usuario autenticado con conteo de no leídas."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        solo_no_leidas = (request.query_params.get('solo_no_leidas') or '').strip().lower() == 'true'
+        base_qs = Notificacion.objects.filter(usuario=request.user)
+        no_leidas_count = base_qs.filter(leida=False).count()
+
+        qs = base_qs.filter(leida=False) if solo_no_leidas else base_qs
+        qs = qs.order_by('-fecha_creacion')
+
+        return Response(
+            {
+                "no_leidas_count": no_leidas_count,
+                "notificaciones": [
+                    {
+                        "notificacion_id": str(n.id),
+                        "tipo": n.tipo,
+                        "titulo": n.titulo,
+                        "mensaje": n.mensaje,
+                        "leida": n.leida,
+                        "fecha_creacion": n.fecha_creacion,
+                        "actividad_id": str(n.actividad_id) if n.actividad_id else None,
+                        "macro_evento_id": str(n.macro_evento_id) if n.macro_evento_id else None,
+                    }
+                    for n in qs
+                ],
+            },
+            status=status.HTTP_200_OK,
+        )
+
+class MarcarNotificacionLeidaView(APIView):
+    """BE-09: Marca una notificación propia como leída (protección anti-BOLA)."""
+    permission_classes = [IsAuthenticated]
+
+    def patch(self, request, notificacion_id):
+        notif = Notificacion.objects.filter(id=notificacion_id).first()
+        if notif is None:
+            return Response({"error": "La notificación no existe."}, status=status.HTTP_404_NOT_FOUND)
+
+        if notif.usuario_id != request.user.id:
+            return Response(
+                {"error": "No tienes permiso para modificar esta notificación.", "codigo": "notificacion_ajena"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        if not notif.leida:
+            notif.leida = True
+            notif.save(update_fields=['leida'])
+
+        no_leidas = Notificacion.objects.filter(usuario=request.user, leida=False).count()
+        return Response(
+            {
+                "notificacion_id": str(notif.id),
+                "leida": notif.leida,
+                "no_leidas_count": no_leidas,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+class MarcarTodasNotificacionesLeidasView(APIView):
+    """BE-09: Marca como leídas todas las notificaciones pendientes del usuario autenticado."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        actualizadas = Notificacion.objects.filter(usuario=request.user, leida=False).update(leida=True)
+        return Response(
+            {
+                "mensaje": f"Se marcaron {actualizadas} notificación(es) como leídas.",
+                "marcadas_como_leidas": actualizadas,
+                "no_leidas_count": 0,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+class MiHistorialXPView(APIView):
+    """BE-09: Dispara cierres vencidos pendientes del usuario y devuelve resumen real + ledger de XP."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        cerrar_asistencias_vencidas_de_usuario(request.user)
+        resumen = obtener_resumen_nivel_usuario(request.user)
+        movimientos = HistorialXP.objects.filter(usuario=request.user).order_by('-created_at')
+
+        return Response(
+            {
+                "resumen": resumen,
+                "movimientos": [
+                    {
+                        "movimiento_id": str(m.id),
+                        "cantidad": m.cantidad,
+                        "tipo": m.tipo,
+                        "referencia_tipo": m.referencia_tipo,
+                        "referencia_id": str(m.referencia_id) if m.referencia_id else None,
+                        "descripcion": m.descripcion,
+                        "created_at": m.created_at,
+                    }
+                    for m in movimientos
+                ],
+            },
+            status=status.HTTP_200_OK,
         )
