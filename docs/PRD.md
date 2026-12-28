@@ -380,7 +380,7 @@ Un evento padre será visible para un alumno en el catálogo siempre que cuente 
 Al seleccionar el estado `Finalizado` para un Evento Padre, el sistema deberá detectar si existen actividades hijas vigentes (`Publicada`, `En curso` o `Reclutando`) o con fecha de finalización futura, y solicitar **confirmación explícita** al Super Admin detallando el impacto antes de aplicar el cambio. Al confirmarse, se aplicará cierre selectivo sin sobrescritura masiva:
   - Hijas en `Finalizada`, `Cancelada` o `Borrador`: **no se modifican**.
   - Hijas en `Reclutando`: pasan a **`Cancelada`** y sus solicitudes pendientes se rechazan automáticamente con notificación (nunca pasan a `Finalizada`).
-  - Hijas en `Publicada` o `En curso` (**Cursos**): pasan a **`Finalizada`**, cerrando inscripciones y avances, y disparando el tratamiento de alumnos en `Cursando` (`-195 XP` y registro incompleto en historial).
+  - Hijas en `Publicada` o `En curso` (**Cursos**): pasan a **`Finalizada`**, cerrando inscripciones y avances, y disparando el tratamiento de alumnos con curso no concluido (`Por asistir` o `Cursando`: `-195 XP` y registro incompleto en historial), sin afectar a quienes ya alcanzaron `Terminado`.
   - Hijas en `Publicada` o `En curso` (**Talleres y Foros**): pasan a **`Finalizada`** para nuevas inscripciones, pero **conservan intacta la ventana de +24 horas** posteriores a su `fecha_fin` programada para que el instructor realice correcciones o retiros de asistencia.
 
 **Fechas reales de ejecución vs. etapas previas:** Las fechas `fecha_inicio` y `fecha_fin` del Evento Padre representan **únicamente los días reales de ejecución** del evento. Las fases de `Borrador` y `Reclutando` corresponden a etapas operativas previas controladas por el cambio de estado del Super Admin.
@@ -585,8 +585,8 @@ Aunque el Evento Padre y el Taller o Foro hijo hayan pasado a estado `Finalizado
 
 ## 6.10 Cursos asíncronos
 
-**FR-100 — Estructura modular del curso**  
-Un curso se organiza en múltiples módulos (secciones) con título, orden y barra de progreso individual, compuestos por bloques opcionales configurados desde el constructor del Super Admin (`FR-109.1`).
+**FR-100 — Estructura del curso**  
+Un curso se organiza en la jerarquía completa **módulos → temas → subtemas opcionales → bloques de contenido** (`Título`, `Párrafo`, `Lista`, `Imagen`, `Video`, `Documento` y `Enlace externo`). Cada nodo conserva un identificador estable para que reordenar el contenido no rompa el progreso registrado. Los bloques de texto (`Párrafo` y `Lista`) admiten únicamente **Markdown básico en línea** (`**negritas**`, `*cursivas*` y `` `código` ``), sin HTML ni enlaces o imágenes incrustados dentro del párrafo.
 
 **FR-101 — Recursos de contenido por enlace**  
 La plataforma referencia todos los recursos multimedia y documentales mediante enlaces embebibles (`YouTube` para videos y `Google Drive /preview` para documentos e imágenes) o enlaces externos, sin almacenar archivos pesados en el servidor (`FR-109.2`).
@@ -601,7 +601,7 @@ Los videos de YouTube se considerarán completados cuando el reproductor registr
 Los enlaces a Moodle u otras evaluaciones externas se marcarán como visitados cuando el alumno abra el recurso. Comunidad UNIX no verificará la calificación ni el resultado obtenido en la plataforma externa.
 
 **FR-105 — Finalización automática**  
-El curso se marca automáticamente como completado cuando el alumno termina todos los elementos obligatorios configurados para el curso.
+El curso se marca automáticamente como completado (`Terminado`) cuando el alumno termina todos los elementos obligatorios configurados para el curso. Una vez alcanzado `Terminado` y acreditado su XP, las ediciones posteriores del curso realizadas por Super Admin **no revierten** el estado ni el XP de quienes ya lo concluyeron.
 
 **FR-106 — Sin evaluación interna obligatoria**  
 La evaluación académica podrá realizarse en Moodle u otra plataforma del instructor. La visita al enlace puede registrarse, pero el resultado permanece fuera de Comunidad UNIX mientras no exista integración o confirmación explícita.
@@ -610,7 +610,7 @@ La evaluación académica podrá realizarse en Moodle u otra plataforma del inst
 Los cursos independientes no generan penalización de -195 XP por el simple hecho de permanecer en estado `Cursando`. La penalización general por inasistencia no aplica a los cursos independientes.
 
 **FR-108 — Curso dentro de evento padre**  
-Si un curso perteneciente a un evento padre permanece en estado Cursando al finalizar el evento padre, el alumno no obtiene el XP individual de ese curso y recibe la penalización de ``-195 XP``, conservando su participación incompleta en el historial, ademas los cursos asíncronos no se filtran por turno (AM/PM); permanecen visibles para todos los alumnos (sujetos únicamente a la regla de dificultad), igual para los individuales.
+Si un curso perteneciente a un evento padre permanece sin concluir (`Por asistir` o `Cursando`) al finalizar el evento padre, el alumno no obtiene los XP individuales de ese curso y recibe la penalización de `-195 XP`, conservando su participación incompleta en el historial. Quienes ya habían alcanzado `Terminado` no se ven afectados. Los cursos asíncronos no se filtran por turno (`AM`/`PM`) y permanecen visibles para todos los alumnos (sujetos únicamente a la regla de dificultad), tanto si son hijos de un evento padre como independientes.
 
 **FR-109 — No cancelar el avance del alumno**  
 El alumno no tendrá una acción ordinaria para cancelar un curso como si fuera una actividad presencial. Si deja de avanzar, su registro permanece en el estado que corresponda, por ejemplo `Cursando`.
@@ -633,7 +633,7 @@ La plataforma no almacena archivos binarios de video ni documentos pesados en el
   - **Documentos e imágenes embebidas:** se admite **Google Drive mediante el visor `/preview`** (PDF, Word `.docx`, Google Docs e imágenes), así como enlaces directos públicos para imágenes.
   - **Responsabilidad operativa:** en el acuerdo por correo electrónico con cada instructor, la administración deberá indicar explícitamente los requisitos de acceso público del enlace (YouTube público/no listado y Google Drive configurado como *«Cualquier persona con el enlace puede ver»*).
 
-**FR-119.3 — Visualización integrada y barra de progreso por módulo (vista del miembro):**  
+**FR-109.3 — Visualización integrada y barra de progreso por módulo (vista del miembro):**  
 Cada módulo muestra su propia **barra de progreso individual** y renderiza los recursos dentro de la misma interfaz mediante contenedores embebidos equivalentes según plataforma (`iframe`/`HtmlElementView` en Web y `WebView` en móvil), acompañados de un botón discreto de respaldo *«Abrir en nueva pestaña»*.
   - El progreso del módulo se calcula sobre sus elementos obligatorios bajo las siguientes reglas:
     1. **Texto, listas, imágenes y documentos (/preview):** se marcan completados al llegar al final del **scroll** del módulo o al abrir el recurso. Si el contenido del módulo es breve y cabe completo en pantalla sin barra de desplazamiento, se marca completado automáticamente tras unos segundos de lectura (3 a 5 segundos) o al presionar *«Siguiente módulo»*.
@@ -674,13 +674,13 @@ Si una actividad (hija o independiente) se cancela antes de acreditar XP, no oto
 1. **Talleres y Foros presenciales:** Una vez cerrada la ventana de **+24 horas** tras `fecha_fin` y acreditado el XP correspondiente, queda **bloqueada** la transición de la actividad a estado `Cancelado`. Ante un error administrativo excepcional posterior, nunca se borran ni alteran filas del historial de XP; se registra únicamente un **movimiento compensatorio de reversión** (cantidad negativa con motivo obligatorio y clave de idempotencia).
 2. **Cursos asíncronos:** Si Super Admin cancela excepcionalmente un curso cuando ya existen alumnos en estado `Terminado`, dichos alumnos **conservan por defecto el XP legítimamente obtenido** (mientras los alumnos en `Cursando` quedan exentos de `-195 XP`). La reversión compensatoria en el historial de XP, junto con la revocación de folios y notificación a los afectados, procede únicamente si Super Admin confirma de forma explícita una **anulación por error administrativo** (por ejemplo, curso duplicado o inválido).
 
-**FR-115 — Cursos incompletos**
-Un curso hijo que permanezca en estado `Cursando` al finalizar el evento padre no se considera completado y no acredita los XP individuales configurados para esa actividad. El alumno recibe la penalización de -195 XP, conforme a FR-108.
+**FR-115 — Cursos incompletos**  
+Un curso hijo que permanezca sin concluir (Por asistir o Cursando) al finalizar el evento padre no se considera completado y no acredita los XP individuales configurados para esa actividad. El alumno recibe la penalización de -195 XP, conforme a FR-108.
 
 **FR-116 — Momento de acreditación y penalización**  
 Los XP se acreditan individualmente por actividad sin depender del cierre del evento padre:
 - **Talleres y Foros presenciales:** tanto la acreditación de `+puntos_xp` (asistencias confirmadas) como la penalización de `-195 XP` (inasistencias no canceladas de alumnos, con su notificación correspondiente) se ejecutan mediante un proceso idempotente al **cierre definitivo de las +24 horas** posteriores a la `fecha_fin` programada, una vez congelada la lista de correcciones.
-- **Cursos asíncronos:** el XP individual se acredita al completarse automáticamente todos los elementos obligatorios; el cierre del evento padre evalúa únicamente los cursos hijos que permanezcan en estado `Cursando`.
+- **Cursos asíncronos:** el XP individual se acredita al completarse automáticamente todos los elementos obligatorios; el cierre del evento padre evalúa únicamente los cursos hijos que permanezcan sin concluir (Por asistir o Cursando).
 
 **FR-117 — Historial de movimientos**  
 Cada otorgamiento, penalización, ajuste o reversión se registra como movimiento independiente. El saldo no debe ser la única fuente de verdad. El historial debe ser auditable e idempotente para evitar aplicar dos veces el mismo movimiento.
@@ -712,7 +712,7 @@ Una actividad cancelada no genera penalización por inasistencia a sus inscritos
 Los cursos independientes no reciben la penalización por inasistencia general.
 
 **FR-127 — Curso hijo incompleto**  
-En el caso especial de un curso dentro de un evento padre que termina con el alumno todavía en `Cursando`, se aplica -195 XP además de no acreditar el XP individual de ese curso. Esta doble consecuencia está confirmada por el responsable del producto.
+En el caso especial de un curso dentro de un evento padre que termina con el alumno sin concluir (Por asistir o Cursando), se aplica -195 XP además de no acreditar los XP individuales de la actividad. Esta doble consecuencia está confirmada por el responsable del producto.
 
 **FR-128 — XP negativa**  
 El historial debe soportar movimientos negativos y saldos por debajo de cero si las reglas de XP así lo producen.
@@ -758,6 +758,7 @@ Comunidad UNIX llega hasta generar y verificar el folio. La revisión, el sello 
   - Aplica **exclusivamente a alumnos**; los roles `Instructor` y `Externo` no acumulan exposiciones ni reciben este folio.
   - Cuentan únicamente **Foros** y **Talleres** en estado **Finalizado** (no cancelados) en los que el alumno haya sido expositor aprobado y haya impartido/participado efectivamente en la sesión. Los **Cursos** no cuentan.
   - Si participan varios alumnos expositores en la misma actividad (hasta el límite de 10), se acredita **+1 exposición válida a cada alumno expositor** que efectivamente la impartió.
+  - Confirmación de impartición efectiva: Al cerrar la actividad, los alumnos expositores aprobados cuentan por defecto; si un expositor no se presentó, un instructor responsable o Super Admin puede desmarcar su impartición efectiva dentro de la ventana operativa de `+24 horas` para que no sume hacia el folio `UNIX-EXP5-...`.
 
 **Formato del folio de logro por 5 exposiciones impartidas:** `UNIX-EXP5-{NUM_CONTROL}-{5DIG}` *(donde `{5DIG}` son 5 dígitos aleatorios; emisión única al cumplir el criterio).*
 
@@ -782,7 +783,7 @@ Cada notificación deberá incluir destinatario, tipo, título, mensaje, estado 
 
 **FR-143 — Recordatorios programados**  
 Los recordatorios deben generarse antes del inicio correspondiente mediante un proceso programado. 
-- **Anticipación de recordatorios programados (`FR-143`):** El proceso programado generará recordatorios internos con **24 horas de anticipación** para **Eventos Padre** y **1 hora de anticipación** para **Talleres y Foros**.
+- **Anticipación y audiencia de recordatorios programados (`FR-143`):** El proceso programado generará recordatorios internos con **24 horas de anticipación** para **Eventos Padre** (dirigido a inscritos activos) y **1 hora de anticipación** para **Talleres y Foros** (dirigido tanto a **asistentes inscritos activos** como a **expositores aprobados**).
 - **Control anti-duplicados:** La tabla `notificaciones` y el proceso programado implementarán una **clave única anti-duplicados** (por destinatario, tipo de recordatorio y evento/actividad) para evitar avisos repetidos ante reintentos o re-ejecuciones.
 
 **FR-144 — Lectura**  
@@ -923,7 +924,7 @@ Los nombres exactos deben normalizarse con el Backend, pero el comportamiento fu
 - El checklist manual permanece disponible para los instructores hasta 24 horas después de la finalización programada.
 - La asistencia confirmada puede ser corregida por el instructor autorizado, dejando auditoría.
 - Una actividad cancelada no otorga XP, invalida sus folios asociados y no genera penalización
-- Si el evento padre finaliza y un alumno continúa `Cursando` en un curso hijo, esa actividad no cuenta como completada para su XP y se aplica la penalización confirmada.
+- Si el evento padre finaliza y un alumno continúa sin concluir (Por asistir o Cursando) en un curso hijo, esa actividad no cuenta como completada para su XP y se aplica la penalización confirmada.
 
 ## 7.5 Propagación de estados
 
@@ -963,7 +964,7 @@ Al finalizar un Evento Padre se aplica cierre selectivo previa confirmación exp
 | RN-024 | El evento padre no tiene XP global; las actividades hijas otorgan una recompensa de XP ya establecidos. |
 | RN-025 | La penalización por inasistencia del alumno es de 195 XP, una vez por alumno y actividad cuando corresponda. |
 | RN-026 | Los cursos independientes no reciben penalización de inasistencia. |
-| RN-027 | Un curso hijo en `Cursando` al terminar el evento padre no recibe su XP individual y sí genera -195 XP para el alumno. |
+| RN-027 | Un curso hijo sin concluir (Por asistir o Cursando) al terminar el evento padre no acredita sus XP individuales y sí genera -195 XP para el alumno. |
 | RN-028 | Cancelar un evento o actividad no penaliza al alumno por no asistir a algo que fue cancelado. |
 | RN-029 | Los folios son estables: sus códigos no cambian al actualizar el estado de asistencia. |
 | RN-030 | La corrección de asistencia modifica el estado del mismo folio y conserva auditoría. |
@@ -1126,13 +1127,13 @@ Los siguientes escenarios sirven como referencia funcional para QA y desarrollo.
 - Dado que un subtema contiene un video, no se marca como completado hasta registrar al menos el 70 % de reproducción.
 - Dado que el alumno abre un enlace de evaluación externa, se registra la visita, pero no una calificación.
 - Dado que todos los elementos obligatorios están completos, el curso se marca automáticamente como finalizado.
-- Dado que un curso hijo sigue en `Cursando` cuando finaliza el evento padre, no obtiene el XP individual de ese curso y se registra la penalización confirmada.
+- Dado que un curso hijo permanece sin concluir (Por asistir o Cursando) cuando finaliza el evento padre, no acredita sus XP individuales individual de ese curso y se registra la penalización confirmada.
 
 ## 12.4 XP y cancelación
 
 - Dado que el evento padre ya no maneja XP global ni reparto proporcional, cada actividad hija elegible (Taller, Foro o Curso) acredita de forma independiente los `puntos_xp` que tenga configurados al cumplirse sus criterios de asistencia o finalización.
 - Dado que una actividad se cancela, su historial y registros se conservan, sus folios quedan invalidados y no se aplica penalización a sus inscritos.
-- Dado que un alumno acumula una inasistencia penalizable en una actividad presencial (reservó, no canceló antes del inicio y queda sin asistencia confirmada al cierre) o deja un curso hijo en estado `Cursando` al finalizar el evento padre, el sistema genera un único movimiento de `-195 XP` por esa actividad, permitiendo saldo negativo.
+- Dado que un alumno acumula una inasistencia penalizable en una actividad presencial (reservó, no canceló antes del inicio y queda sin asistencia confirmada al cierre) o deja un curso hijo sin concluir (Por asistir o Cursando) al finalizar el evento padre, el sistema genera un único movimiento de `-195 XP` por esa actividad, permitiendo saldo negativo.
 - Dado que un miembro participa con rol `Instructor` o `Externo`, el sistema no le acredita XP positivo ni le aplica penalizaciones de `-195 XP`.
 
 ## 12.5 Expositores
@@ -1294,7 +1295,7 @@ La cancelación no equivale a eliminar. Borrar una actividad con inscripciones, 
 
 ## 16.2 Doble consecuencia de un curso incompleto
 
-Para un curso hijo que permanece `Cursando` al finalizar el evento padre, el alumno pierde el XP individual de ese curso y recibe -195 XP. Esta regla está confirmada, pero deberá explicarse claramente al usuario para evitar que parezca una deducción duplicada accidental.
+Para un curso hijo que permanece sin concluir (Por asistir o Cursando) al finalizar el evento padre, el alumno no acredita los XP individuales del curso y recibe -195 XP. Esta regla está confirmada, pero deberá explicarse claramente al usuario para evitar que parezca una deducción duplicada accidental.
 
 - **Enlaces privados o caídos en cursos asíncronos:** Los recursos en YouTube o Google Drive configurados como privados o eliminados por terceros podrían impedir a un alumno terminar un curso hijo antes del cierre del Evento Padre. **Mitigación:** validación previa mediante vista previa embebida en el panel del Super Admin, instrucciones explícitas de configuración pública en el correo al instructor, omisión automática del requisito del 70 % ante códigos reales de error del reproductor de YouTube y registro silencioso de enlace roto para corrección administrativa.
 
@@ -1360,6 +1361,7 @@ La auditoría debe terminar con una matriz única de «requisito del PRD vs. evi
 | 2026-12-19 | Diseño modular ligero de cursos asíncronos (módulos y bloques opcionales con vista previa embebida, solo YouTube ≥ 70 % y Google Drive `/preview`, avance por scroll con fallback sin scroll, contingencia de recurso roto y tabla dedicada de progreso para Ola 3). |
 | 2026-12-22 | Cierre de reglas de Ola 2: auto-inscripción al Evento Padre `Publicado` al reservar hija; separación «Mis clases» vs. modal selector de listas de responsables/cuenta propia con leyenda guía; secuencia PIN → 1 GPS automático + 2 manuales sin descontar por falta de permiso; segmentos de folio (`8 hex` mayúsculas e `IND`); disparo idempotente de XP y `-195 XP` al cierre de +24 h; portadas opcionales únicamente por URL sin subida de archivos. |
 | 2026-12-22 | Cierre definitivo de todos los pendientes del PRD (0 abiertos): horarios cruzados permitidos en «Mis clases» (solo duplicados exactos bloqueados); formulario de expositor cerrado en 3 campos; corte de acceso del expositor a PIN y lista general tras `+24 h` (conservando solo historial personal permanente); cancelación administrativa excepcional de cursos con motivo obligatorio y sin `-195 XP` a `Cursando`; bloqueo de cancelación de Talleres/Foros tras cierre `+24 h` y reversiones compensatorias auditables en `historial_xp`; acción «Cambiar horario / lista» antes de `fecha_inicio` sin soltar cupo (bloqueada al iniciar) y PIN numérico obligatorio de 6 dígitos al publicar Talleres/Foros. |
+| 2026-12-28 | Ola 3 (`DEC-046`): jerarquía completa en Cursos (`módulos → temas → subtemas opcionales → bloques`) con IDs estables, Markdown básico en línea y blindaje de `Terminado`; desmarcado de impartición efectiva dentro de `+24 h` para 5 exposiciones; penalización `-195 XP` en cursos hijos sin concluir (`Por asistir` o `Cursando`); y audiencia de recordatorio `1 h` incluyendo expositores aprobados. |
 
 ---
 
