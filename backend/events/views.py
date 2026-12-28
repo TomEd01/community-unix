@@ -86,6 +86,7 @@ from .asistencia_utils import (
     MAX_INTENTOS_GPS,
     MAX_INTENTOS_PIN,
     calcular_distancia_haversine_m,
+    construir_checkin_estado,
     evaluar_ventana_checkin,
 )
 from .servicios_cierre import (
@@ -1199,8 +1200,6 @@ class SuperAdminMacroEventoDetailView(APIView):
             )
 
         if 'fecha_inicio' in safe_data or 'fecha_fin' in safe_data:
-            if 'portada_url' in safe_data:
-                evento.portada_url = safe_data['portada_url']
             hijas_fuera = []
             for act in evento.actividades.exclude(estado='cancelada'):
                 if nueva_inicio and act.fecha_inicio and act.fecha_inicio < nueva_inicio:
@@ -1302,6 +1301,8 @@ class SuperAdminMacroEventoDetailView(APIView):
                 evento.descripcion = safe_data['descripcion'].strip()
             if 'lugar' in safe_data:
                 evento.lugar = (safe_data['lugar'] or '').strip() or None
+            if 'portada_url' in safe_data:
+                evento.portada_url = safe_data['portada_url']
             if 'estado' in safe_data:
                 evento.estado = safe_data['estado']
             if 'dificultad' in safe_data:
@@ -1361,6 +1362,7 @@ class SuperAdminMacroEventoDetailView(APIView):
             "mensaje": "Evento actualizado correctamente.",
             "macro_evento_id": str(evento.id),
             "estado": evento.estado,
+            "portada_url": evento.portada_url,
         }
         if resumen_cierre is not None:
             respuesta["resumen_cierre"] = resumen_cierre
@@ -2078,6 +2080,12 @@ class DetalleActividadPublicaView(APIView):
             actividad=actividad, usuario=user
         ).select_related('actividad', 'usuario', 'revisado_por').first()
         data["mi_solicitud"] = serializar_solicitud(mi_sol) if mi_sol else None
+        mi_asist = (
+            AsistenciaActividad.objects.filter(actividad=actividad, usuario=user)
+            .exclude(estado='cancelada')
+            .first()
+        )
+        data["checkin_estado"] = construir_checkin_estado(mi_asist, actividad)
 
         return Response(data, status=status.HTTP_200_OK)
 
@@ -3538,6 +3546,7 @@ class MisInscripcionesView(APIView):
                     if folio_ev
                     else None
                 ),
+                "checkin_estado": construir_checkin_estado(asist, act, ahora=ahora),
             })
 
         actividades_data = []
