@@ -8,6 +8,7 @@ from datetime import timedelta
 from django.utils import timezone
 from datetime import datetime
 from zoneinfo import ZoneInfo
+from django.core.management import call_command
 from .niveles import obtener_resumen_nivel_usuario
 from django.core.cache import cache
 from unittest.mock import patch
@@ -2001,4 +2002,381 @@ class BE08CheckinPresencialPinGpsTests(APITestCase):
         self.assertEqual(r1.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(r2.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(r3.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+
+@override_settings(REST_FRAMEWORK=REST_SIN_THROTTLE)
+class BE09ListasCorreccionCierre24hYXPTests(APITestCase):
+    @classmethod
+    def setUpClass(cls):
+        asegurar_tablas_events_en_memoria()
+        super().setUpClass()
+
+    def setUp(self):
+        self.admin = Usuario.objects.create_user(email='adm.be09@cancun.tecnm.mx', nombre_completo='Admin BE09')
+        self.admin.rol = 'Instructor'
+        self.admin.is_superuser = True
+        self.admin.save()
+        self.inst_admin = Instructor.objects.create(
+            usuario=self.admin, numero_control='INS-A09', procedencia='ITC',
+            departamento='Sistemas', especialidad='UNIX', grado_academico='Maestría',
+        )
+
+        self.profe_a_user = Usuario.objects.create_user(email='profea.be09@cancun.tecnm.mx', nombre_completo='Profe Lista A')
+        self.profe_a_user.rol = 'Instructor'
+        self.profe_a_user.save()
+        self.profe_a = Instructor.objects.create(
+            usuario=self.profe_a_user, numero_control='INS-PA9', procedencia='ITC',
+            departamento='Sistemas', especialidad='Redes', grado_academico='Maestría',
+        )
+
+        self.profe_b_user = Usuario.objects.create_user(email='profeb.be09@cancun.tecnm.mx', nombre_completo='Profe Lista B')
+        self.profe_b_user.rol = 'Instructor'
+        self.profe_b_user.save()
+        self.profe_b = Instructor.objects.create(
+            usuario=self.profe_b_user, numero_control='INS-PB9', procedencia='ITC',
+            departamento='Sistemas', especialidad='BD', grado_academico='Maestría',
+        )
+
+        self.expositor_user = Usuario.objects.create_user(email='exp.be09@cancun.tecnm.mx', nombre_completo='Expositor BE09')
+        self.expositor_user.rol = 'Alumno'
+        self.expositor_user.save()
+        Alumno.objects.create(usuario=self.expositor_user, numero_control='21530900', procedencia='ITC', turno='mixto')
+
+        self.al1_user = Usuario.objects.create_user(email='al1.be09@cancun.tecnm.mx', nombre_completo='Alumno Uno BE09')
+        self.al1_user.rol = 'Alumno'
+        self.al1_user.save()
+        Alumno.objects.create(usuario=self.al1_user, numero_control='21530901', procedencia='ITC', turno='mixto')
+
+        self.al2_user = Usuario.objects.create_user(email='al2.be09@cancun.tecnm.mx', nombre_completo='Alumno Dos BE09')
+        self.al2_user.rol = 'Alumno'
+        self.al2_user.save()
+        Alumno.objects.create(usuario=self.al2_user, numero_control='21530902', procedencia='ITC', turno='mixto')
+
+        self.al_gen_user = Usuario.objects.create_user(email='algen.be09@cancun.tecnm.mx', nombre_completo='Alumno General BE09')
+        self.al_gen_user.rol = 'Alumno'
+        self.al_gen_user.save()
+        Alumno.objects.create(usuario=self.al_gen_user, numero_control='21530903', procedencia='ITC', turno='mixto')
+
+        self.externo_user = Usuario.objects.create_user(email='ext.be09@empresa.com', nombre_completo='Externo BE09')
+        self.externo_user.rol = 'Externo'
+        self.externo_user.save()
+        Externo.objects.create(
+            usuario=self.externo_user,
+            tipo_experiencia='Trabajo en el sector',
+            organizacion='UnixCorp',
+            estado_integracion='integrado',
+        )
+
+    def autenticar(self, user):
+        refresh = RefreshToken.for_user(user)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {refresh.access_token}')
+
+    def crear_taller_con_responsables(self, fecha_inicio, fecha_fin, puntos_xp=50):
+        ev = MacroEvento.objects.create(titulo='Semana BE09', estado='publicado', creado_por=self.admin)
+        taller = Actividad.objects.create(
+            macro_evento=ev,
+            titulo='Taller Seguridad Linux',
+            tipo='Taller',
+            estado='publicada',
+            fecha_inicio=fecha_inicio,
+            fecha_fin=fecha_fin,
+            pin_asistencia='556677',
+            puntos_xp=puntos_xp,
+            instructor=self.profe_a,
+            instructor_respaldo=self.profe_a,
+            creado_por=self.admin,
+        )
+        ActividadResponsable.objects.create(
+            actividad=taller, usuario=self.profe_a_user, tipo_responsabilidad='titular', asignado_por=self.admin
+        )
+        ActividadResponsable.objects.create(
+            actividad=taller, usuario=self.profe_b_user, tipo_responsabilidad='colaborador', asignado_por=self.admin
+        )
+        ActividadExpositor.objects.create(
+            actividad=taller, usuario=self.expositor_user, origen='manual', asignado_por=self.admin
+        )
+        return taller
+
+    def test_aislamiento_listas_anti_bola_expositor_minimalista_y_expiracion_24h(self):
+        ahora = timezone.now()
+        taller = self.crear_taller_con_responsables(ahora - timedelta(hours=4), ahora - timedelta(hours=2))
+
+        asist_a = AsistenciaActividad.objects.create(
+            usuario=self.al1_user,
+            actividad=taller,
+            estado='por_asistir',
+            por_cuenta_propia=False,
+            instructor_lista=self.profe_a_user,
+            instructor_lista_nombre='Profe Lista A',
+            materia_lista='Redes I',
+            horario_lista_texto='L-M-V 09:00',
+        )
+        asist_b = AsistenciaActividad.objects.create(
+            usuario=self.al2_user,
+            actividad=taller,
+            estado='por_asistir',
+            por_cuenta_propia=False,
+            instructor_lista=self.profe_b_user,
+            instructor_lista_nombre='Profe Lista B',
+            materia_lista='BD I',
+            horario_lista_texto='M-J 14:00',
+        )
+        asist_gen = AsistenciaActividad.objects.create(
+            usuario=self.al_gen_user,
+            actividad=taller,
+            estado='por_asistir',
+            por_cuenta_propia=True,
+        )
+
+        # 1. Profe B solo ve su propia lista específica + lista general (NO ve la de Profe A)
+        self.autenticar(self.profe_b_user)
+        res_b = self.client.get(f'/api/actividades/{taller.id}/listas-asistencia/')
+        self.assertEqual(res_b.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(res_b.data['listas_especificas']), 1)
+        self.assertEqual(res_b.data['listas_especificas'][0]['instructor_usuario_id'], self.profe_b_user.id)
+        self.assertEqual(len(res_b.data['lista_general']), 1)
+
+        # Anti-BOLA: Profe B NO puede corregir la fila de la lista específica de Profe A -> 403
+        res_bola = self.client.patch(
+            f'/api/asistencias/{asist_a.id}/corregir/',
+            {'estado': 'asistido', 'motivo': 'Intento ajeno'},
+            format='json',
+        )
+        self.assertEqual(res_bola.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(res_bola.data['codigo'], 'lista_de_otro_instructor')
+
+        # 2. Expositor aprobado (dentro de +24 h) ve SOLO lista_general con exactamente 4 campos
+        self.autenticar(self.expositor_user)
+        res_exp = self.client.get(f'/api/actividades/{taller.id}/listas-asistencia/')
+        self.assertEqual(res_exp.status_code, status.HTTP_200_OK)
+        self.assertNotIn('listas_especificas', res_exp.data)
+        self.assertEqual(len(res_exp.data['lista_general']), 1)
+        fila_exp = res_exp.data['lista_general'][0]
+        self.assertEqual(set(fila_exp.keys()), {'asistencia_id', 'nombre_completo', 'numero_control', 'estado'})
+        self.assertEqual(fila_exp['numero_control'], '21530903')
+
+        # Expositor SÍ ve PIN dentro de +24 h, y NO puede corregir listas específicas
+        res_det_ok = self.client.get(f'/api/actividades/{taller.id}/')
+        self.assertEqual(res_det_ok.data['pin_asistencia'], '556677')
+        res_exp_bad = self.client.patch(
+            f'/api/asistencias/{asist_b.id}/corregir/',
+            {'estado': 'asistido'},
+            format='json',
+        )
+        self.assertEqual(res_exp_bad.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(res_exp_bad.data['codigo'], 'expositor_solo_lista_general')
+
+        # Expositor SÍ puede corregir lista general
+        res_exp_gen = self.client.patch(
+            f'/api/asistencias/{asist_gen.id}/corregir/',
+            {'estado': 'asistido', 'motivo': 'Presente en aula'},
+            format='json',
+        )
+        self.assertEqual(res_exp_gen.status_code, status.HTTP_200_OK)
+
+        # 3. Al vencer +24 h: Expositor pierde acceso a listas y al PIN, pero conserva /api/mis-exposiciones/
+        taller.fecha_fin = ahora - timedelta(hours=25)
+        taller.save(update_fields=['fecha_fin'])
+
+        res_exp_venc = self.client.get(f'/api/actividades/{taller.id}/listas-asistencia/')
+        self.assertEqual(res_exp_venc.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(res_exp_venc.data['codigo'], 'acceso_operativo_expositor_expirado')
+
+        res_det_venc = self.client.get(f'/api/actividades/{taller.id}/')
+        self.assertNotIn('pin_asistencia', res_det_venc.data)
+
+        res_mis_exp = self.client.get('/api/mis-exposiciones/')
+        self.assertEqual(res_mis_exp.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(res_mis_exp.data), 1)
+        self.assertEqual(res_mis_exp.data[0]['actividad_id'], str(taller.id))
+        self.assertEqual(res_mis_exp.data[0]['rol'], 'Expositor')
+        self.assertTrue(res_mis_exp.data[0]['cuenta_para_cinco_exposiciones'])
+
+    def test_correccion_manual_retiro_exige_motivo_y_preserva_evidencia_checkin(self):
+        ahora = timezone.now()
+        taller = self.crear_taller_con_responsables(ahora - timedelta(hours=3), ahora - timedelta(hours=1))
+        asist = AsistenciaActividad.objects.create(
+            usuario=self.al1_user,
+            actividad=taller,
+            estado='asistido',
+            metodo='check_in',
+            latitud_alumno=21.138700,
+            longitud_alumno=-86.835100,
+            distancia_metros=12.5,
+            pin_validado_at=ahora - timedelta(hours=2, minutes=55),
+            gps_validado_at=ahora - timedelta(hours=2, minutes=54),
+            asistio_at=ahora - timedelta(hours=2, minutes=54),
+            por_cuenta_propia=False,
+            instructor_lista=self.profe_a_user,
+            instructor_lista_nombre='Profe Lista A',
+        )
+
+        self.autenticar(self.profe_a_user)
+
+        # Retirar asistencia sin motivo -> 400 motivo_obligatorio_para_retiro
+        res_sin_motivo = self.client.patch(
+            f'/api/asistencias/{asist.id}/corregir/',
+            {'estado': 'ausente', 'motivo': '   '},
+            format='json',
+        )
+        self.assertEqual(res_sin_motivo.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(res_sin_motivo.data['codigo'], 'motivo_obligatorio_para_retiro')
+
+        # Retirar con motivo -> crea fila en AsistenciaCorreccion y PRESERVA metodo='check_in' + GPS/PIN
+        res_ok = self.client.patch(
+            f'/api/asistencias/{asist.id}/corregir/',
+            {'estado': 'ausente', 'motivo': 'Se retiró a los 5 minutos de iniciar'},
+            format='json',
+        )
+        self.assertEqual(res_ok.status_code, status.HTTP_200_OK)
+
+        asist.refresh_from_db()
+        self.assertEqual(asist.estado, 'ausente')
+        self.assertEqual(asist.metodo, 'check_in')
+        self.assertEqual(asist.distancia_metros, 12.5)
+        self.assertIsNotNone(asist.pin_validado_at)
+        self.assertIsNotNone(asist.gps_validado_at)
+        self.assertEqual(AsistenciaCorreccion.objects.filter(asistencia=asist).count(), 1)
+
+        # Consulta de historial de correcciones
+        res_hist = self.client.get(f'/api/asistencias/{asist.id}/correcciones/')
+        self.assertEqual(res_hist.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_hist.data['metodo_original'], 'check_in')
+        self.assertEqual(len(res_hist.data['correcciones']), 1)
+
+    def test_cierre_hibrido_24h_idempotente_xp_penalizacion_notificaciones_y_solo_alumnos(self):
+        ahora = timezone.now()
+        taller = self.crear_taller_con_responsables(
+            ahora - timedelta(hours=30),
+            ahora - timedelta(hours=25),
+            puntos_xp=60,
+        )
+
+        # Alumno 1 asistió -> +60 XP
+        AsistenciaActividad.objects.create(usuario=self.al1_user, actividad=taller, estado='asistido', metodo='check_in')
+        # Alumno 2 no llegó (por_asistir) -> pasa a ausente, -195 XP + notificación
+        a2 = AsistenciaActividad.objects.create(usuario=self.al2_user, actividad=taller, estado='por_asistir')
+        # Alumno general canceló antes -> sin penalización ni XP
+        AsistenciaActividad.objects.create(
+            usuario=self.al_gen_user, actividad=taller, estado='cancelada', cancelada_at=ahora - timedelta(hours=32)
+        )
+        # Instructor y Externo en por_asistir -> pasan a ausente, pero NUNCA reciben -195 XP ni notificación
+        AsistenciaActividad.objects.create(usuario=self.profe_b_user, actividad=taller, estado='por_asistir')
+        AsistenciaActividad.objects.create(usuario=self.externo_user, actividad=taller, estado='por_asistir')
+
+        # Ejecutar comando 2 veces seguidas -> estrictamente idempotente
+        call_command('cerrar_asistencias_vencidas')
+        call_command('cerrar_asistencias_vencidas')
+
+        taller.refresh_from_db()
+        a2.refresh_from_db()
+        self.assertIsNotNone(taller.asistencia_cerrada_at)
+        self.assertEqual(taller.estado, 'finalizada')
+        self.assertEqual(a2.estado, 'ausente')
+
+        # Alumno 1: exactamente 1 registro +60 XP
+        self.assertEqual(HistorialXP.objects.filter(usuario=self.al1_user, tipo='asistencia').count(), 1)
+        self.assertEqual(HistorialXP.objects.get(usuario=self.al1_user).cantidad, 60)
+
+        # Alumno 2: exactamente 1 penalización -195 XP + 1 notificación y saldo negativo con nivel Básico
+        self.assertEqual(HistorialXP.objects.filter(usuario=self.al2_user, tipo='penalizacion_inasistencia').count(), 1)
+        self.assertEqual(Notificacion.objects.filter(usuario=self.al2_user, tipo='penalizacion').count(), 1)
+
+        self.autenticar(self.al2_user)
+        res_xp = self.client.get('/api/mi-historial-xp/')
+        self.assertEqual(res_xp.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_xp.data['resumen']['xp_total'], -195)
+        self.assertTrue(res_xp.data['resumen']['xp_es_negativo'])
+        self.assertEqual(res_xp.data['resumen']['etiqueta'], 'Básico')
+        self.assertEqual(len(res_xp.data['movimientos']), 1)
+
+        # Alumno general (canceló), Instructor y Externo -> 0 registros en HistorialXP
+        self.assertEqual(HistorialXP.objects.filter(usuario=self.al_gen_user).count(), 0)
+        self.assertEqual(HistorialXP.objects.filter(usuario=self.profe_b_user).count(), 0)
+        self.assertEqual(HistorialXP.objects.filter(usuario=self.externo_user).count(), 0)
+
+        # Notificaciones: leer una + anti-BOLA + leer-todas
+        res_notifs = self.client.get('/api/notificaciones/')
+        self.assertEqual(res_notifs.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_notifs.data['no_leidas_count'], 1)
+        notif_id = res_notifs.data['notificaciones'][0]['notificacion_id']
+
+        # Otro usuario no puede marcar como leída la notificación de al2 (anti-BOLA)
+        self.autenticar(self.al1_user)
+        self.assertEqual(
+            self.client.patch(f'/api/notificaciones/{notif_id}/leer/').status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        # Dueño la marca como leída -> no_leidas_count = 0
+        self.autenticar(self.al2_user)
+        res_leer = self.client.patch(f'/api/notificaciones/{notif_id}/leer/')
+        self.assertEqual(res_leer.status_code, status.HTTP_200_OK)
+        self.assertTrue(res_leer.data['leida'])
+        self.assertEqual(res_leer.data['no_leidas_count'], 0)
+
+        res_todas = self.client.post('/api/notificaciones/leer-todas/')
+        self.assertEqual(res_todas.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_todas.data['no_leidas_count'], 0)
+
+    def test_bloqueo_cancelacion_tras_cierre_confirmacion_curso_y_reversion_xp(self):
+        ahora = timezone.now()
+        taller = self.crear_taller_con_responsables(ahora - timedelta(hours=30), ahora - timedelta(hours=25))
+        AsistenciaActividad.objects.create(usuario=self.al1_user, actividad=taller, estado='por_asistir')
+
+        # Intentar cancelar Taller ya vencido (>24h): dispara cierre perezoso y bloquea con 409
+        self.autenticar(self.admin)
+        res_del = self.client.delete(f'/api/superadmin/actividades/{taller.id}/')
+        self.assertEqual(res_del.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(res_del.data['codigo'], 'actividad_ya_cerrada_con_xp')
+
+        res_patch_cancel = self.client.patch(
+            f'/api/superadmin/actividades/{taller.id}/',
+            {'estado': 'cancelado'},
+            format='json',
+        )
+        self.assertEqual(res_patch_cancel.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(res_patch_cancel.data['codigo'], 'actividad_ya_cerrada_con_xp')
+
+        # Reversión compensatoria auditable de +195 XP por Super Admin (idempotente)
+        payload_rev = {
+            'usuario_id': self.al1_user.id,
+            'cantidad': 195,
+            'actividad_id': str(taller.id),
+            'motivo': 'Justificante médico aprobado tras cierre',
+            'clave_idempotencia': f'rev-med-{taller.id}-{self.al1_user.id}',
+        }
+        res_rev1 = self.client.post('/api/superadmin/xp/reversion/', payload_rev, format='json')
+        self.assertEqual(res_rev1.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(res_rev1.data['creado'])
+        self.assertEqual(res_rev1.data['nivel_actual']['xp_total'], 0)
+
+        # Reintento con la misma clave de idempotencia -> 200 sin duplicar
+        res_rev2 = self.client.post('/api/superadmin/xp/reversion/', payload_rev, format='json')
+        self.assertEqual(res_rev2.status_code, status.HTTP_200_OK)
+        self.assertFalse(res_rev2.data['creado'])
+        self.assertEqual(res_rev2.data['nivel_actual']['xp_total'], 0)
+
+        # Cancelar un Curso exige confirmación explícita y motivo (PD-013)
+        ev = MacroEvento.objects.create(titulo='Ev Curso', estado='publicado', creado_por=self.admin)
+        curso = Actividad.objects.create(
+            macro_evento=ev,
+            titulo='Curso Cancelable',
+            tipo='Curso',
+            estado='publicada',
+            instructor=self.profe_a,
+            instructor_respaldo=self.profe_a,
+            creado_por=self.admin,
+        )
+        res_cur_no = self.client.delete(f'/api/superadmin/actividades/{curso.id}/')
+        self.assertEqual(res_cur_no.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(res_cur_no.data['codigo'], 'confirmacion_cancelacion_curso_requerida')
+
+        res_cur_ok = self.client.delete(
+            f'/api/superadmin/actividades/{curso.id}/',
+            {'confirmar_cancelacion_curso': True, 'motivo_cancelacion': 'Actualización de temario'},
+            format='json',
+        )
+        self.assertEqual(res_cur_ok.status_code, status.HTTP_200_OK)
+        curso.refresh_from_db()
+        self.assertEqual(curso.estado, 'cancelada')
 
