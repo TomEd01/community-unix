@@ -3546,7 +3546,6 @@ class MisInscripcionesView(APIView):
                     if folio_ev
                     else None
                 ),
-                "checkin_estado": construir_checkin_estado(asist, act, ahora=ahora),
             })
 
         actividades_data = []
@@ -3577,6 +3576,7 @@ class MisInscripcionesView(APIView):
                     if folio_act
                     else None
                 ),
+                "checkin_estado": construir_checkin_estado(asist, act, ahora=ahora),
                 **banderas,
             })
 
