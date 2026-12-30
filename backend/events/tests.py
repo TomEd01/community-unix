@@ -2380,3 +2380,313 @@ class BE09ListasCorreccionCierre24hYXPTests(APITestCase):
         curso.refresh_from_db()
         self.assertEqual(curso.estado, 'cancelada')
 
+
+@override_settings(REST_FRAMEWORK=REST_SIN_THROTTLE)
+class BEHotfixOla2RegresionTests(APITestCase):
+    @classmethod
+    def setUpClass(cls):
+        asegurar_tablas_events_en_memoria()
+        super().setUpClass()
+
+    def setUp(self):
+        self.admin = Usuario.objects.create_user(email='adm.hf2@cancun.tecnm.mx', nombre_completo='Admin Hotfix')
+        self.admin.rol = 'Instructor'
+        self.admin.is_superuser = True
+        self.admin.save()
+        self.inst = Instructor.objects.create(
+            usuario=self.admin, numero_control='INS-HF2', procedencia='ITC',
+            departamento='Sistemas', especialidad='UNIX', grado_academico='Maestría',
+        )
+
+        self.profe_user = Usuario.objects.create_user(email='prof.hf2@cancun.tecnm.mx', nombre_completo='Profe Hotfix')
+        self.profe_user.rol = 'Instructor'
+        self.profe_user.save()
+        Instructor.objects.create(
+            usuario=self.profe_user, numero_control='INS-PF2', procedencia='ITC',
+            departamento='Sistemas', especialidad='Redes', grado_academico='Maestría',
+        )
+
+        self.al_user = Usuario.objects.create_user(email='al.hf2@cancun.tecnm.mx', nombre_completo='Alumno Hotfix')
+        self.al_user.rol = 'Alumno'
+        self.al_user.save()
+        Alumno.objects.create(usuario=self.al_user, numero_control='21539901', procedencia='ITC', turno='mixto')
+
+        self.al2_user = Usuario.objects.create_user(email='al2.hf2@cancun.tecnm.mx', nombre_completo='Alumno Hotfix 2')
+        self.al2_user.rol = 'Alumno'
+        self.al2_user.save()
+        Alumno.objects.create(usuario=self.al2_user, numero_control='21539902', procedencia='ITC', turno='mixto')
+
+        self.ext_user = Usuario.objects.create_user(email='ext.hf2@empresa.com', nombre_completo='Externo Hotfix')
+        self.ext_user.rol = 'Externo'
+        self.ext_user.save()
+        Externo.objects.create(
+            usuario=self.ext_user,
+            tipo_experiencia='Trabajo en el sector',
+            organizacion='Tech',
+            estado_integracion='integrado',
+        )
+
+    def autenticar(self, user):
+        refresh = RefreshToken.for_user(user)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {refresh.access_token}')
+
+    def test_esquema_espejo_db06_y_get_eventos_200_para_todos_los_roles(self):
+        esperado = {
+            InscripcionMacro: {
+                'id', 'usuario_id', 'macro_evento_id', 'profesor_referencia_id', 'inscrito_at', 'estado'
+            },
+            MacroEvento: {
+                'id', 'titulo', 'descripcion', 'estado', 'fecha_inicio', 'fecha_fin', 'creado_por',
+                'created_at', 'updated_at', 'dificultad', 'lugar', 'portada_url'
+            },
+            Actividad: {
+                'id', 'macro_evento_id', 'titulo', 'descripcion', 'tipo', 'estado', 'cupo_maximo',
+                'fecha_inicio', 'fecha_fin', 'lugar', 'latitud_actividad', 'longitud_actividad',
+                'radio_geocerca_m', 'creado_por', 'created_at', 'updated_at', 'instructor_id',
+                'expositor_id', 'puntos_xp', 'pin_asistencia', 'contenido_bloques',
+                'expositor_externo_id', 'dificultad', 'instructor_respaldo_id', 'portada_url',
+                'asistencia_cerrada_at'
+            },
+            AsistenciaActividad: {
+                'id', 'usuario_id', 'actividad_id', 'metodo', 'latitud_alumno', 'longitud_alumno',
+                'distancia_metros', 'registrada_por', 'asistio_at', 'created_at', 'estado',
+                'cancelada_at', 'horario_academico_id', 'instructor_academico_id',
+                'instructor_academico_nombre', 'materia_academica', 'horario_academico_texto',
+                'por_cuenta_propia', 'horario_lista_id', 'instructor_lista_id',
+                'instructor_lista_nombre', 'materia_lista', 'horario_lista_texto',
+                'intentos_pin', 'pin_validado_at', 'intentos_gps', 'gps_validado_at'
+            },
+            AsistenciaCorreccion: {
+                'id', 'asistencia_id', 'estado_anterior', 'estado_nuevo', 'corregido_por',
+                'motivo', 'created_at'
+            },
+            Folio: {
+                'id', 'codigo', 'usuario_id', 'actividad_id', 'tipo_logro', 'emitido_at',
+                'emitido_por', 'revocado_at', 'motivo_revocacion', 'macro_evento_id'
+            },
+            HistorialXP: {
+                'id', 'usuario_id', 'cantidad', 'tipo', 'referencia_tipo', 'referencia_id',
+                'clave_idempotencia', 'descripcion', 'creado_por', 'created_at'
+            },
+            Notificacion: {
+                'id', 'usuario_id', 'tipo', 'titulo', 'mensaje', 'leida', 'fecha_creacion',
+                'actividad_id', 'macro_evento_id', 'clave_idempotencia'
+            },
+        }
+        for modelo, cols_esperadas in esperado.items():
+            cols_modelo = {f.column for f in modelo._meta.concrete_fields}
+            self.assertEqual(cols_modelo, cols_esperadas, f"Desfase en modelo {modelo.__name__}")
+
+        base_dia = timezone.localtime().replace(hour=10, minute=0, second=0, microsecond=0)
+        ev = MacroEvento.objects.create(
+            titulo='Semana Esquema',
+            estado='publicado',
+            fecha_inicio=base_dia + timedelta(days=1),
+            fecha_fin=base_dia + timedelta(days=3),
+            creado_por=self.admin,
+        )
+        Actividad.objects.create(
+            macro_evento=ev,
+            titulo='Taller Esquema',
+            tipo='Taller',
+            estado='publicada',
+            pin_asistencia='123456',
+            fecha_inicio=base_dia + timedelta(days=1),
+            fecha_fin=base_dia + timedelta(days=1, hours=2),
+            instructor=self.inst,
+            instructor_respaldo=self.inst,
+            creado_por=self.admin,
+        )
+        InscripcionMacro.objects.create(usuario=self.al_user, macro_evento=ev, estado='reservada')
+
+        for usr in (self.al_user, self.profe_user, self.ext_user, self.admin):
+            self.autenticar(usr)
+            res = self.client.get('/api/eventos/')
+            self.assertEqual(res.status_code, status.HTTP_200_OK)
+
+    def test_patch_portada_url_persiste_conserva_y_limpia_en_evento_y_actividad(self):
+        ev = MacroEvento.objects.create(titulo='Evento Portada Patch', estado='borrador', creado_por=self.admin)
+        act = Actividad.objects.create(
+            macro_evento=ev,
+            titulo='Taller Portada Patch',
+            tipo='Taller',
+            estado='borrador',
+            instructor=self.inst,
+            instructor_respaldo=self.inst,
+            creado_por=self.admin,
+        )
+        url_ev = 'https://cdn.unixitc.mx/evento-v1.png'
+        url_act = 'https://cdn.unixitc.mx/taller-v1.png'
+
+        self.autenticar(self.admin)
+
+        # 1) MacroEvento: asignar -> conservar al omitir -> limpiar con null
+        r_ev1 = self.client.patch(f'/api/superadmin/macro-eventos/{ev.id}/', {'portada_url': url_ev}, format='json')
+        self.assertEqual(r_ev1.status_code, status.HTTP_200_OK)
+        self.assertEqual(r_ev1.data['portada_url'], url_ev)
+        ev.refresh_from_db()
+        self.assertEqual(ev.portada_url, url_ev)
+        self.assertEqual(self.client.get(f'/api/superadmin/macro-eventos/{ev.id}/').data['portada_url'], url_ev)
+
+        r_ev2 = self.client.patch(f'/api/superadmin/macro-eventos/{ev.id}/', {'titulo': 'Evento Renombrado'}, format='json')
+        self.assertEqual(r_ev2.status_code, status.HTTP_200_OK)
+        self.assertEqual(r_ev2.data['portada_url'], url_ev)
+        ev.refresh_from_db()
+        self.assertEqual(ev.portada_url, url_ev)
+
+        r_ev3 = self.client.patch(f'/api/superadmin/macro-eventos/{ev.id}/', {'portada_url': None}, format='json')
+        self.assertEqual(r_ev3.status_code, status.HTTP_200_OK)
+        self.assertIsNone(r_ev3.data['portada_url'])
+        ev.refresh_from_db()
+        self.assertIsNone(ev.portada_url)
+        self.assertIsNone(self.client.get(f'/api/superadmin/macro-eventos/{ev.id}/').data['portada_url'])
+
+        # 2) Actividad: asignar -> conservar al omitir -> limpiar con null
+        r_ac1 = self.client.patch(f'/api/superadmin/actividades/{act.id}/', {'portada_url': url_act}, format='json')
+        self.assertEqual(r_ac1.status_code, status.HTTP_200_OK)
+        self.assertEqual(r_ac1.data['actividad']['portada_url'], url_act)
+        act.refresh_from_db()
+        self.assertEqual(act.portada_url, url_act)
+        self.assertEqual(self.client.get(f'/api/superadmin/actividades/{act.id}/').data['portada_url'], url_act)
+
+        r_ac2 = self.client.patch(f'/api/superadmin/actividades/{act.id}/', {'titulo': 'Taller Renombrado'}, format='json')
+        self.assertEqual(r_ac2.status_code, status.HTTP_200_OK)
+        self.assertEqual(r_ac2.data['actividad']['portada_url'], url_act)
+        act.refresh_from_db()
+        self.assertEqual(act.portada_url, url_act)
+
+        r_ac3 = self.client.patch(f'/api/superadmin/actividades/{act.id}/', {'portada_url': None}, format='json')
+        self.assertEqual(r_ac3.status_code, status.HTTP_200_OK)
+        self.assertIsNone(r_ac3.data['actividad']['portada_url'])
+        act.refresh_from_db()
+        self.assertIsNone(act.portada_url)
+        self.assertIsNone(self.client.get(f'/api/superadmin/actividades/{act.id}/').data['portada_url'])
+
+    def test_checkin_estado_progresion_completa_y_casos_limite(self):
+        ahora = timezone.now()
+        ev = MacroEvento.objects.create(titulo='Evento Checkin Estado', estado='publicado', creado_por=self.admin)
+        taller = Actividad.objects.create(
+            macro_evento=ev,
+            titulo='Taller Reanudable',
+            tipo='Taller',
+            estado='publicada',
+            fecha_inicio=ahora - timedelta(minutes=3),
+            fecha_fin=ahora + timedelta(hours=2),
+            lugar='Centro de Cómputo',
+            latitud_actividad=21.138700,
+            longitud_actividad=-86.835100,
+            radio_geocerca_m=50,
+            pin_asistencia='314159',
+            instructor=self.inst,
+            instructor_respaldo=self.inst,
+            creado_por=self.admin,
+        )
+        curso = Actividad.objects.create(
+            macro_evento=ev,
+            titulo='Curso Sin Checkin',
+            tipo='Curso',
+            estado='publicada',
+            instructor=self.inst,
+            instructor_respaldo=self.inst,
+            creado_por=self.admin,
+        )
+
+        # Sin inscripción -> checkin_estado es None en detalle
+        self.autenticar(self.al_user)
+        self.assertIsNone(self.client.get(f'/api/actividades/{taller.id}/').data['checkin_estado'])
+
+        # Curso inscrito -> checkin_estado es None en ambos endpoints
+        AsistenciaActividad.objects.create(usuario=self.al_user, actividad=curso, estado='cursando')
+        self.assertIsNone(self.client.get(f'/api/actividades/{curso.id}/').data['checkin_estado'])
+
+        # Taller inscrito -> progresión completa en detalle y mis-inscripciones
+        AsistenciaActividad.objects.create(usuario=self.al_user, actividad=taller, estado='por_asistir')
+
+        def obtener_estados():
+            det = self.client.get(f'/api/actividades/{taller.id}/').data['checkin_estado']
+            mis = self.client.get('/api/mis-inscripciones/').data['actividades']
+            item_taller = next(a for a in mis if a['actividad_id'] == str(taller.id))
+            item_curso = next(a for a in mis if a['actividad_id'] == str(curso.id))
+            self.assertIsNone(item_curso['checkin_estado'])
+            return det, item_taller['checkin_estado']
+
+        # Paso 0: inicial en ventana
+        det0, mis0 = obtener_estados()
+        for est in (det0, mis0):
+            self.assertFalse(est['pin_validado'])
+            self.assertEqual(est['intentos_pin_usados'], 0)
+            self.assertEqual(est['intentos_pin_restantes'], 3)
+            self.assertTrue(est['ventana_checkin_abierta'])
+            self.assertFalse(est['pasa_a_revision_manual'])
+            self.assertEqual(est['siguiente_paso'], 'pin')
+
+        # Paso 1: 1 PIN erróneo
+        self.client.post(f'/api/actividades/{taller.id}/checkin/pin/', {'pin': '000000'}, format='json')
+        det1, mis1 = obtener_estados()
+        for est in (det1, mis1):
+            self.assertEqual(est['intentos_pin_usados'], 1)
+            self.assertEqual(est['intentos_pin_restantes'], 2)
+            self.assertEqual(est['siguiente_paso'], 'pin')
+
+        # Paso 2: PIN correcto -> siguiente_paso='gps'
+        self.client.post(f'/api/actividades/{taller.id}/checkin/pin/', {'pin': '314159'}, format='json')
+        det2, mis2 = obtener_estados()
+        for est in (det2, mis2):
+            self.assertTrue(est['pin_validado'])
+            self.assertIsNotNone(est['pin_validado_at'])
+            self.assertEqual(est['intentos_gps_restantes'], 3)
+            self.assertEqual(est['siguiente_paso'], 'gps')
+
+        # Paso 3: 1 GPS fuera de geocerca
+        self.client.post(
+            f'/api/actividades/{taller.id}/checkin/gps/',
+            {'latitud': 21.148700, 'longitud': -86.835100},
+            format='json',
+        )
+        det3, mis3 = obtener_estados()
+        for est in (det3, mis3):
+            self.assertEqual(est['intentos_gps_usados'], 1)
+            self.assertEqual(est['intentos_gps_restantes'], 2)
+            self.assertIsNotNone(est['distancia_metros'])
+            self.assertEqual(est['siguiente_paso'], 'gps')
+
+        # Paso 4: GPS válido -> asistencia_confirmada=True, siguiente_paso='confirmado'
+        self.client.post(
+            f'/api/actividades/{taller.id}/checkin/gps/',
+            {'latitud': 21.138710, 'longitud': -86.835110},
+            format='json',
+        )
+        det4, mis4 = obtener_estados()
+        for est in (det4, mis4):
+            self.assertTrue(est['asistencia_confirmada'])
+            self.assertTrue(est['gps_validado'])
+            self.assertIsNotNone(est['gps_validado_at'])
+            self.assertEqual(est['siguiente_paso'], 'confirmado')
+
+        # Caso límite A: 3 intentos PIN agotados -> pasa_a_revision_manual=True, siguiente_paso='revision_manual'
+        AsistenciaActividad.objects.create(
+            usuario=self.al2_user, actividad=taller, estado='por_asistir', intentos_pin=3
+        )
+        self.autenticar(self.al2_user)
+        det_ag = self.client.get(f'/api/actividades/{taller.id}/').data['checkin_estado']
+        self.assertTrue(det_ag['pasa_a_revision_manual'])
+        self.assertEqual(det_ag['siguiente_paso'], 'revision_manual')
+
+        # Caso límite B: ventana de 15 min vencida -> pasa_a_revision_manual=True, siguiente_paso='revision_manual'
+        taller_venc = Actividad.objects.create(
+            macro_evento=ev,
+            titulo='Taller Ventana Vencida',
+            tipo='Taller',
+            estado='publicada',
+            fecha_inicio=ahora - timedelta(minutes=20),
+            fecha_fin=ahora + timedelta(hours=1),
+            pin_asistencia='314159',
+            instructor=self.inst,
+            instructor_respaldo=self.inst,
+            creado_por=self.admin,
+        )
+        AsistenciaActividad.objects.create(usuario=self.al2_user, actividad=taller_venc, estado='por_asistir')
+        det_venc = self.client.get(f'/api/actividades/{taller_venc.id}/').data['checkin_estado']
+        self.assertFalse(det_venc['ventana_checkin_abierta'])
+        self.assertTrue(det_venc['pasa_a_revision_manual'])
+        self.assertEqual(det_venc['siguiente_paso'], 'revision_manual')

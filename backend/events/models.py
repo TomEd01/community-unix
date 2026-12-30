@@ -91,39 +91,6 @@ class InscripcionMacro(models.Model):
     ]
     estado = models.CharField(max_length=20, choices=ESTADO_CHOICES, default='reservada')
 
-    # Fotografía histórica académica (Mis clases)
-    horario_academico = models.ForeignKey(
-        HorarioClase, on_delete=models.SET_NULL, null=True, blank=True,
-        db_column='horario_academico_id', related_name='+'
-    )
-    instructor_academico = models.ForeignKey(
-        Usuario, on_delete=models.RESTRICT, null=True, blank=True,
-        db_column='instructor_academico_id', related_name='+'
-    )
-    instructor_academico_nombre = models.CharField(max_length=200, null=True, blank=True)
-    materia_academica = models.CharField(max_length=150, null=True, blank=True)
-    horario_academico_texto = models.CharField(max_length=120, null=True, blank=True)
-
-    # Lista operativa asignada para esta actividad
-    por_cuenta_propia = models.BooleanField(default=False)
-    horario_lista = models.ForeignKey(
-        HorarioClase, on_delete=models.SET_NULL, null=True, blank=True,
-        db_column='horario_lista_id', related_name='+'
-    )
-    instructor_lista = models.ForeignKey(
-        Usuario, on_delete=models.RESTRICT, null=True, blank=True,
-        db_column='instructor_lista_id', related_name='+'
-    )
-    instructor_lista_nombre = models.CharField(max_length=200, null=True, blank=True)
-    materia_lista = models.CharField(max_length=150, null=True, blank=True)
-    horario_lista_texto = models.CharField(max_length=120, null=True, blank=True)
-
-    # Check-in presencial (contadores y marcas separados)
-    intentos_pin = models.SmallIntegerField(default=0)
-    pin_validado_at = models.DateTimeField(null=True, blank=True)
-    intentos_gps = models.SmallIntegerField(default=0)
-    gps_validado_at = models.DateTimeField(null=True, blank=True)
-
     class Meta:
         managed = False
         db_table = 'inscripciones_macro'
