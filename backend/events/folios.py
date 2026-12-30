@@ -13,7 +13,6 @@ TIPO_LOGRO_EVENTO = "inscripcion_evento"
 TIPO_LOGRO_CINCO_EXPOS = "cinco_exposiciones"
 MAX_REINTENTOS_COLISION = 10
 
-
 def _obtener_numero_control_saneado(usuario):
     num_control = None
     if hasattr(usuario, 'alumno'):
@@ -26,18 +25,14 @@ def _obtener_numero_control_saneado(usuario):
     limpio = re.sub(r'[^A-Za-z0-9]', '', (num_control or '')).upper()
     return limpio or f"USR{usuario.id}"
 
-
 def _codigo_hex_8(uuid_val):
     return uuid_val.hex[:8].upper()
-
 
 def _generar_sufijo_letras(longitud=3):
     return "".join(secrets.choice(string.ascii_uppercase) for _ in range(longitud))
 
-
 def _generar_sufijo_digitos(longitud=5):
     return "".join(secrets.choice(string.digits) for _ in range(longitud))
-
 
 def construir_codigo_folio_actividad(usuario, actividad):
     """
@@ -55,7 +50,6 @@ def construir_codigo_folio_actividad(usuario, actividad):
     sufijo = _generar_sufijo_letras(3)
     return f"UNIX-{num_control}-{segmento_evento}-{segmento_act}-{sufijo}"[:80]
 
-
 def construir_codigo_folio_evento(usuario, macro_evento):
     """
     DEC-033 / DEC-042:
@@ -66,6 +60,14 @@ def construir_codigo_folio_evento(usuario, macro_evento):
     sufijo = _generar_sufijo_digitos(5)
     return f"UNIX-EV-{num_control}-{segmento_evento}-{sufijo}"[:80]
 
+def construir_codigo_folio_cinco_exposiciones(usuario):
+    """
+    DEC-033 / BE-11A:
+    - Cinco exposiciones: UNIX-EXP5-{NUM_CONTROL}-{5DIG}
+    """
+    num_control = _obtener_numero_control_saneado(usuario)
+    sufijo = _generar_sufijo_digitos(5)
+    return f"UNIX-EXP5-{num_control}-{sufijo}"[:80]
 
 def obtener_o_crear_folio_actividad(usuario, actividad, emitido_por=None):
     """
@@ -97,7 +99,6 @@ def obtener_o_crear_folio_actividad(usuario, actividad, emitido_por=None):
 
     raise RuntimeError("No fue posible generar un código de folio único para la actividad.")
 
-
 def obtener_o_crear_folio_evento(usuario, macro_evento, emitido_por=None):
     """
     Devuelve (folio, creado) para un Evento Padre garantizando unicidad y estabilidad.
@@ -127,6 +128,50 @@ def obtener_o_crear_folio_evento(usuario, macro_evento, emitido_por=None):
 
     raise RuntimeError("No fue posible generar un código de folio único para el Evento Padre.")
 
+def obtener_o_crear_folio_cinco_exposiciones(usuario, emitido_por=None):
+    """
+    BE-11A / DEC-033:
+    Emite o recupera el folio único de 5 exposiciones (exclusivo para rol Alumno).
+    Respeta folios_destino_unico_ck (actividad=None, macro_evento=None) y
+    uq_folios_cinco_exposiciones_usuario.
+    """
+    if (usuario.rol or '').capitalize() != 'Alumno':
+        raise ValueError("El folio de cinco exposiciones es exclusivo para usuarios con rol Alumno.")
+
+    existente = Folio.objects.filter(
+        usuario=usuario,
+        tipo_logro=TIPO_LOGRO_CINCO_EXPOS,
+        actividad__isnull=True,
+        macro_evento__isnull=True,
+    ).first()
+    if existente is not None:
+        return existente, False
+
+    for _ in range(MAX_REINTENTOS_COLISION):
+        codigo = construir_codigo_folio_cinco_exposiciones(usuario)
+        try:
+            with transaction.atomic():
+                folio = Folio.objects.create(
+                    codigo=codigo,
+                    usuario=usuario,
+                    actividad=None,
+                    macro_evento=None,
+                    tipo_logro=TIPO_LOGRO_CINCO_EXPOS,
+                    emitido_por=emitido_por or usuario,
+                )
+            return folio, True
+        except IntegrityError:
+            existente = Folio.objects.filter(
+                usuario=usuario,
+                tipo_logro=TIPO_LOGRO_CINCO_EXPOS,
+                actividad__isnull=True,
+                macro_evento__isnull=True,
+            ).first()
+            if existente is not None:
+                return existente, False
+            continue
+
+    raise RuntimeError("No fue posible generar un código de folio único de cinco exposiciones.")
 
 def revocar_folios_actividades(actividad_ids, motivo, ahora=None):
     """
@@ -145,7 +190,6 @@ def revocar_folios_actividades(actividad_ids, motivo, ahora=None):
         motivo_revocacion=motivo_limpio,
     )
 
-
 def revocar_folios_macro_evento(macro_evento_id, motivo, ahora=None):
     """
     FR-134: Revoca sin borrar todos los folios activos emitidos para un Evento Padre cancelado.
@@ -159,7 +203,6 @@ def revocar_folios_macro_evento(macro_evento_id, motivo, ahora=None):
         revocado_at=marca,
         motivo_revocacion=motivo_limpio,
     )
-
 
 def derivar_estado_inscripcion_macro(inscripcion, macro_evento, ahora=None):
     """Deriva 'participando' automáticamente cuando llega fecha_inicio del Evento Padre."""
@@ -177,7 +220,6 @@ def derivar_estado_inscripcion_macro(inscripcion, macro_evento, ahora=None):
         return 'participando'
     return inscripcion.estado
 
-
 def obtener_tipo_folio(folio):
     if folio.tipo_logro == TIPO_LOGRO_CINCO_EXPOS:
         return 'cinco_exposiciones'
@@ -186,7 +228,6 @@ def obtener_tipo_folio(folio):
     if folio.macro_evento_id is not None:
         return 'evento_padre'
     return 'desconocido'
-
 
 def resolver_estado_folio(folio, asistencia=None, inscripcion_macro=None, ahora=None):
     """
@@ -218,8 +259,7 @@ def resolver_estado_folio(folio, asistencia=None, inscripcion_macro=None, ahora=
         estado = derivar_estado_inscripcion_macro(inscripcion_macro, folio.macro_evento, ahora=ahora)
         return estado, (estado != 'cancelada')
 
-    return 'otorgado', True
-
+    return 'vigente', True
 
 def serializar_folio(folio, incluir_miembro=False, asistencia=None, inscripcion_macro=None, ahora=None):
     tipo_folio = obtener_tipo_folio(folio)
