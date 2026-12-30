@@ -94,6 +94,7 @@ from .servicios_cierre import (
     cerrar_asistencia_actividad_si_vencio,
     cerrar_asistencias_vencidas_de_usuario,
 )
+from .servicios_recordatorios import generar_recordatorios_pendientes_de_usuario
 
 CONTENEDOR_GENERAL_TITULO = "Actividades Generales UNIX"
 LIMITE_EXPOSITORES = 10
@@ -3506,6 +3507,7 @@ class MisInscripcionesView(APIView):
         incluir_canceladas = (request.query_params.get('incluir_canceladas') or '').strip().lower() == 'true'
         ahora = timezone.now()
 
+        generar_recordatorios_pendientes_de_usuario(user, ahora=ahora)
         eventos_qs = InscripcionMacro.objects.filter(usuario=user).select_related('macro_evento').order_by('-inscrito_at')
         actividades_qs = (
             AsistenciaActividad.objects.filter(usuario=user)
@@ -4352,6 +4354,7 @@ class MisNotificacionesView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        generar_recordatorios_pendientes_de_usuario(request.user)
         solo_no_leidas = (request.query_params.get('solo_no_leidas') or '').strip().lower() == 'true'
         base_qs = Notificacion.objects.filter(usuario=request.user)
         no_leidas_count = base_qs.filter(leida=False).count()
