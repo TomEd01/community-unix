@@ -10,6 +10,7 @@ from rest_framework.response import Response
 
 from accounts.permissions import EsSuperAdmin
 from accounts.models import Usuario, Instructor, Alumno, Externo, HorarioClase
+from .cursos_schema import CursoSchemaError, validar_y_normalizar_contenido_bloques
 from .catalogos import LUGARES_ITC
 from .models import MacroEvento, Actividad, ActividadResponsable, ActividadExpositor, SolicitudExpositor, Notificacion, InvitacionExpositor, AsistenciaActividad, Folio, InscripcionMacro, AsistenciaCorreccion, HistorialXP
 from .serializers import (
@@ -288,6 +289,29 @@ def validar_pin_obligatorio_para_publicacion(tipo_db, estado_db, pin_valor):
                 status=status.HTTP_400_BAD_REQUEST,
             )
     return None
+
+def validar_contenido_curso_para_publicacion(tipo_db, estado_db, contenido_bloques):
+    """
+    DEC-041 / DEC-046:
+    - En Taller/Foro, fuerza lista vacía (o rechaza si llega contenido no vacío).
+    - En Curso con estado 'publicada' o 'en_curso', exige >= 1 módulo, >= 1 tema y >= 1 bloque obligatorio.
+    Devuelve (contenido_normalizado, error_response).
+    """
+    if (tipo_db or '') != 'Curso':
+        return [], None
+
+    exigir = estado_db in ('publicada', 'en_curso')
+    try:
+        normalizado = validar_y_normalizar_contenido_bloques(
+            contenido_bloques,
+            exigir_publicable=exigir,
+        )
+    except CursoSchemaError as exc:
+        return None, Response(
+            {"error": exc.mensaje, "codigo": exc.codigo},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    return normalizado, None
 
 def serializar_actividad(act, usuario=None, incluir_pin=False, resumen_nivel=None):
     """Serializo la actividad y, si corresponde, incluyo datos del usuario o de la gestión administrativa."""
@@ -1097,6 +1121,13 @@ class SuperAdminMacroEventosView(APIView):
                 if err_pin is not None:
                     transaction.set_rollback(True)
                     return err_pin
+                
+                contenido_sub, err_contenido = validar_contenido_curso_para_publicacion(
+                    tipo_sub, estado_sub, sub.get('contenido_bloques', [])
+                )
+                if err_contenido is not None:
+                    transaction.set_rollback(True)
+                    return err_contenido
 
                 act = Actividad.objects.create(
                     macro_evento=nuevo_evento,
@@ -1118,7 +1149,7 @@ class SuperAdminMacroEventosView(APIView):
                     instructor=instructor_obj,
                     instructor_respaldo=respaldo_obj,
                     puntos_xp=sub.get('puntos_xp', 10),
-                    contenido_bloques=sub.get('contenido_bloques', []),
+                    contenido_bloques=contenido_sub,
                     creado_por=request.user,
                 )
                 sincronizar_responsables_actividad(act, resp_list, request.user)
@@ -1510,6 +1541,11 @@ class SuperAdminActividadesView(APIView):
         err_pin = validar_pin_obligatorio_para_publicacion(tipo_db, estado_inicial_act, pin_inicial_act)
         if err_pin is not None:
             return err_pin
+        contenido_inicial_act, err_contenido = validar_contenido_curso_para_publicacion(
+            tipo_db, estado_inicial_act, safe_data.get('contenido_bloques', [])
+        )
+        if err_contenido is not None:
+            return err_contenido
 
         with transaction.atomic():
             nueva_act = Actividad.objects.create(
@@ -1532,7 +1568,7 @@ class SuperAdminActividadesView(APIView):
                 instructor=instructor_obj,
                 instructor_respaldo=respaldo_obj,
                 puntos_xp=safe_data.get('puntos_xp', 10),
-                contenido_bloques=safe_data.get('contenido_bloques', []),
+                contenido_bloques=contenido_inicial_act,
                 creado_por=request.user,
             )
             sincronizar_responsables_actividad(nueva_act, resp_list, request.user)
@@ -1692,6 +1728,12 @@ class SuperAdminActividadDetailView(APIView):
         err_pin = validar_pin_obligatorio_para_publicacion(
             tipo_final, estado_final, actividad.pin_asistencia
         )
+        contenido_validado, err_contenido = validar_contenido_curso_para_publicacion(
+            tipo_final, estado_final, actividad.contenido_bloques
+        )
+        if err_contenido is not None:
+            return err_contenido
+        actividad.contenido_bloques = contenido_validado
         if err_pin is not None:
             return err_pin
 
