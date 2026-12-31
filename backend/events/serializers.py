@@ -1,7 +1,6 @@
 from rest_framework import serializers
-
+from rest_framework.exceptions import APIException
 from urllib.parse import urlparse
-from rest_framework import serializers
 from .cursos_schema import CursoSchemaError, validar_y_normalizar_contenido_bloques
 
 import math
@@ -93,6 +92,10 @@ def validar_pin_asistencia(valor):
         )
     return limpio
 
+class CursoContenidoAPIError(APIException):
+    status_code = 400
+    default_code = 'contenido_bloques_invalido'
+
 class ResponsableActividadInputSerializer(serializers.Serializer):
     """Entrada para asignar responsables (exactamente 1 titular + colaboradores opcionales)."""
     usuario_id = serializers.IntegerField(required=True, min_value=1)
@@ -151,15 +154,17 @@ class SubeventoSerializer(serializers.Serializer):
         return super().to_internal_value(mutable)
 
     def validate(self, attrs):
-        if attrs.get('tipo') == 'Curso':
-            attrs['pin_asistencia'] = None
-        if attrs.get('tipo') == 'Curso' and attrs.get('estado') == 'reclutando':
+        tipo_act = attrs.get('tipo')
+
+        if tipo_act == 'Curso' and attrs.get('estado') == 'reclutando':
             raise serializers.ValidationError({
                 "estado": "Los cursos no pueden tener estado 'reclutando'."
             })
-        if attrs.get('tipo') != 'Curso':
+        if tipo_act == 'Curso':
+            attrs['pin_asistencia'] = None
+        else:
             validar_rango_fechas(attrs)
-            tipo_act = attrs.get('tipo')
+
         if tipo_act == 'Curso':
             if 'contenido_bloques' in attrs:
                 try:
@@ -168,18 +173,19 @@ class SubeventoSerializer(serializers.Serializer):
                         exigir_publicable=False,
                     )
                 except CursoSchemaError as exc:
-                    raise serializers.ValidationError({
+                    raise CursoContenidoAPIError(detail={
                         "error": exc.mensaje,
                         "codigo": exc.codigo,
                     })
         else:
             if attrs.get('contenido_bloques'):
-                raise serializers.ValidationError({
+                raise CursoContenidoAPIError(detail={
                     "error": "El contenido por bloques solo aplica a actividades de tipo Curso.",
                     "codigo": "contenido_bloques_solo_cursos",
                 })
             if 'contenido_bloques' in attrs:
                 attrs['contenido_bloques'] = []
+
         return attrs
 
 class SuperAdminMacroEventoSerializer(serializers.Serializer):
@@ -270,16 +276,18 @@ class SuperAdminActividadSerializer(serializers.Serializer):
         return super().to_internal_value(mutable)
 
     def validate(self, attrs):
-        if attrs.get('tipo') == 'Curso':
-            attrs['pin_asistencia'] = None
-        if attrs.get('tipo') == 'Curso' and attrs.get('estado') == 'reclutando':
+        tipo_act = attrs.get('tipo')
+
+        if tipo_act == 'Curso' and attrs.get('estado') == 'reclutando':
             raise serializers.ValidationError({
                 "estado": "Los cursos no pueden tener estado 'reclutando'."
             })
         # Los cursos no usan fecha de finalización; para los demás tipos se valida el rango recibido.
-        if attrs.get('tipo') != 'Curso':
+        if tipo_act == 'Curso':
+            attrs['pin_asistencia'] = None
+        else:
             validar_rango_fechas(attrs)
-            tipo_act = attrs.get('tipo')
+
         if 'contenido_bloques' in attrs:
             if tipo_act == 'Curso' or (tipo_act is None and attrs['contenido_bloques']):
                 try:
@@ -288,17 +296,18 @@ class SuperAdminActividadSerializer(serializers.Serializer):
                         exigir_publicable=False,
                     )
                 except CursoSchemaError as exc:
-                    raise serializers.ValidationError({
+                    raise CursoContenidoAPIError(detail={
                         "error": exc.mensaje,
                         "codigo": exc.codigo,
                     })
             elif tipo_act is not None and tipo_act != 'Curso':
                 if attrs['contenido_bloques']:
-                    raise serializers.ValidationError({
+                    raise CursoContenidoAPIError(detail={
                         "error": "El contenido por bloques solo aplica a actividades de tipo Curso.",
                         "codigo": "contenido_bloques_solo_cursos",
                     })
                 attrs['contenido_bloques'] = []
+
         return attrs
 
 # Serializadores de solicitudes de expositor
