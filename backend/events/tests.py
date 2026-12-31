@@ -13,6 +13,7 @@ from .niveles import obtener_resumen_nivel_usuario
 from django.core.cache import cache
 from unittest.mock import patch
 from rest_framework.throttling import ScopedRateThrottle
+from .cursos_schema import extraer_mapa_bloques_curso
 from .views import CheckinPinView
 from .folios import obtener_o_crear_folio_actividad, obtener_o_crear_folio_evento, obtener_o_crear_folio_cinco_exposiciones
 from accounts.models import Instructor, Usuario, Alumno, Externo, HorarioClase, VinculoAlumno
@@ -1849,6 +1850,21 @@ class BE08CheckinPresencialPinGpsTests(APITestCase):
                 'estado': 'publicado',
                 'pin_asistencia': '123456',
                 'instructor_respaldo_id': self.inst.id,
+                'contenido_bloques': [
+                    {
+                        'titulo': 'Módulo 1',
+                        'orden': 1,
+                        'temas': [
+                            {
+                                'titulo': 'Tema 1',
+                                'orden': 1,
+                                'bloques': [
+                                    {'tipo': 'parrafo', 'orden': 1, 'contenido': {'texto': 'Contenido inicial.'}},
+                                ],
+                            }
+                        ],
+                    }
+                ],
             },
             format='json',
         )
@@ -2966,3 +2982,205 @@ class BE12RecordatoriosProgramadosTests(APITestCase):
         self.assertEqual(r1.data['notificaciones'][0]['tipo'], 'recordatorio_evento')
         self.assertEqual(r2.data['no_leidas_count'], 1)
         self.assertEqual(Notificacion.objects.filter(usuario=self.al_asist).count(), 1)
+
+
+@override_settings(REST_FRAMEWORK=REST_SIN_THROTTLE)
+class BE10ACursosSchemaYValidacionTests(APITestCase):
+    @classmethod
+    def setUpClass(cls):
+        asegurar_tablas_events_en_memoria()
+        super().setUpClass()
+
+    def setUp(self):
+        self.admin = Usuario.objects.create_user(email='adm.be10a@cancun.tecnm.mx', nombre_completo='Admin BE10A')
+        self.admin.rol = 'Instructor'
+        self.admin.is_superuser = True
+        self.admin.save()
+        self.inst = Instructor.objects.create(
+            usuario=self.admin, numero_control='INS-10A', procedencia='ITC',
+            departamento='Sistemas', especialidad='UNIX', grado_academico='Maestría',
+        )
+
+    def autenticar(self, user):
+        refresh = RefreshToken.for_user(user)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {refresh.access_token}')
+
+    def _contenido_completo_7_bloques(self):
+        return [
+            {
+                "titulo": "Módulo 1: Fundamentos UNIX",
+                "orden": 1,
+                "temas": [
+                    {
+                        "titulo": "Tema 1.1: Terminal y Recursos",
+                        "orden": 1,
+                        "bloques": [
+                            {"tipo": "titulo", "orden": 1, "contenido": {"texto": "Introducción", "nivel": 2}},
+                            {"tipo": "parrafo", "orden": 2, "contenido": {"texto": "Usa `ls -la` para **listar** archivos *ocultos*."}},
+                            {"tipo": "lista", "orden": 3, "contenido": {"estilo": "vinetas", "items": ["**Primer** paso", "Usa `cd`"]}},
+                            {"tipo": "imagen", "orden": 4, "contenido": {"url": "https://cdn.unixitc.mx/diagrama.png", "pie": "Árbol UNIX"}},
+                            {"tipo": "video", "orden": 5, "contenido": {"url": "https://youtu.be/dQw4w9WgXcQ"}},
+                        ],
+                        "subtemas": [
+                            {
+                                "titulo": "Subtema 1.1.1: Documentación y Enlaces",
+                                "orden": 1,
+                                "bloques": [
+                                    {
+                                        "tipo": "documento",
+                                        "orden": 1,
+                                        "contenido": {
+                                            "url": "https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWx/view?usp=sharing",
+                                            "titulo": "Guía PDF",
+                                        },
+                                    },
+                                    {
+                                        "tipo": "enlace_externo",
+                                        "orden": 2,
+                                        "contenido": {"url": "https://man7.org/linux/man-pages/", "etiqueta": "Man Pages"},
+                                    },
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ]
+
+    def test_curso_jerarquia_7_bloques_normaliza_uuids_youtube_drive_y_mapa_bloques(self):
+        self.autenticar(self.admin)
+        res = self.client.post(
+            '/api/superadmin/actividades/',
+            {
+                'titulo': 'Curso Linux Completo',
+                'tipo': 'curso',
+                'estado': 'publicado',
+                'instructor_respaldo_id': self.inst.id,
+                'contenido_bloques': self._contenido_completo_7_bloques(),
+            },
+            format='json',
+        )
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED, res.data)
+        contenido = res.data['actividad']['contenido_bloques']
+
+        mod = contenido[0]
+        tema = mod['temas'][0]
+        subtema = tema['subtemas'][0]
+
+        # UUIDs generados automáticamente y defaults de obligatorio
+        self.assertTrue(len(mod['id']) == 36)
+        self.assertFalse(tema['bloques'][0]['obligatorio'])  # titulo -> default False
+        self.assertTrue(tema['bloques'][1]['obligatorio'])   # parrafo -> default True
+
+        # Video normalizado a embed_url y video_id
+        video_blq = tema['bloques'][4]['contenido']
+        self.assertEqual(video_blq['video_id'], 'dQw4w9WgXcQ')
+        self.assertEqual(video_blq['embed_url'], 'https://www.youtube.com/embed/dQw4w9WgXcQ')
+
+        # Documento Drive normalizado a /preview
+        doc_blq = subtema['bloques'][0]['contenido']
+        self.assertEqual(
+            doc_blq['url'],
+            'https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWx/preview',
+        )
+
+        # Helper extraer_mapa_bloques_curso cubre los 7 bloques (5 directos + 2 en subtema)
+        mapa = extraer_mapa_bloques_curso(contenido)
+        self.assertEqual(len(mapa), 7)
+        self.assertIsNone(mapa[tema['bloques'][0]['id']]['subtema_id'])
+        self.assertEqual(mapa[subtema['bloques'][0]['id']]['subtema_id'], subtema['id'])
+
+    def test_rechazos_de_seguridad_html_markdown_enlaces_youtube_drive_y_publicacion_vacia(self):
+        self.autenticar(self.admin)
+
+        def crear_curso_con_bloque(bloque, estado='borrador'):
+            return self.client.post(
+                '/api/superadmin/actividades/',
+                {
+                    'titulo': 'Curso Validacion',
+                    'tipo': 'curso',
+                    'estado': estado,
+                    'instructor_respaldo_id': self.inst.id,
+                    'contenido_bloques': [
+                        {'titulo': 'M1', 'temas': [{'titulo': 'T1', 'bloques': [bloque]}]}
+                    ],
+                },
+                format='json',
+            )
+
+        # 1. HTML prohibido (<script>, <img>, <a>)
+        for html_mal in ('<script>alert(1)</script>', '<img src=x onerror=alert(1)>', '<a href="https://evil.com">click</a>'):
+            r = crear_curso_con_bloque({'tipo': 'parrafo', 'contenido': {'texto': html_mal}})
+            self.assertEqual(r.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertEqual(r.data['codigo'], 'html_no_permitido')
+
+        # 2. Enlace o imagen en Markdown dentro de parrafo o lista
+        r_md_link = crear_curso_con_bloque({'tipo': 'parrafo', 'contenido': {'texto': 'Visita [aquí](https://example.com)'}})
+        self.assertEqual(r_md_link.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(r_md_link.data['codigo'], 'markdown_enlace_no_permitido')
+
+        r_md_img = crear_curso_con_bloque({'tipo': 'lista', 'contenido': {'estilo': 'vinetas', 'items': ['![foto](https://x.com/a.png)']}})
+        self.assertEqual(r_md_img.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(r_md_img.data['codigo'], 'markdown_enlace_no_permitido')
+
+        # 3. Google Drive rechazado en bloque video
+        r_vid = crear_curso_con_bloque({
+            'tipo': 'video',
+            'contenido': {'url': 'https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWx/view'},
+        })
+        self.assertEqual(r_vid.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(r_vid.data['codigo'], 'video_solo_youtube')
+
+        # 4. Host no-Drive rechazado en bloque documento
+        r_doc = crear_curso_con_bloque({
+            'tipo': 'documento',
+            'contenido': {'url': 'https://dropbox.com/s/archivo.pdf'},
+        })
+        self.assertEqual(r_doc.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(r_doc.data['codigo'], 'documento_solo_google_drive')
+
+        # 5. Esquema javascript: rechazado en enlace_externo
+        r_js = crear_curso_con_bloque({
+            'tipo': 'enlace_externo',
+            'contenido': {'url': 'javascript:alert(1)', 'etiqueta': 'Click'},
+        })
+        self.assertEqual(r_js.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # 6. Publicar curso vacío o con solo bloque no obligatorio (titulo) -> 400 curso_sin_contenido_publicable
+        r_vacio = self.client.post(
+            '/api/superadmin/actividades/',
+            {
+                'titulo': 'Curso Vacio',
+                'tipo': 'curso',
+                'estado': 'publicado',
+                'instructor_respaldo_id': self.inst.id,
+                'contenido_bloques': [],
+            },
+            format='json',
+        )
+        self.assertEqual(r_vacio.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(r_vacio.data['codigo'], 'curso_sin_contenido_publicable')
+
+        r_solo_tit = crear_curso_con_bloque(
+            {'tipo': 'titulo', 'contenido': {'texto': 'Solo título', 'nivel': 2}},
+            estado='publicado',
+        )
+        self.assertEqual(r_solo_tit.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(r_solo_tit.data['codigo'], 'curso_sin_contenido_publicable')
+
+        # 7. Borrador vacío sí se permite, pero PATCH a publicado sin agregar contenido falla con 400
+        r_borr = self.client.post(
+            '/api/superadmin/actividades/',
+            {
+                'titulo': 'Curso Borrador Vacio',
+                'tipo': 'curso',
+                'estado': 'borrador',
+                'instructor_respaldo_id': self.inst.id,
+            },
+            format='json',
+        )
+        self.assertEqual(r_borr.status_code, status.HTTP_201_CREATED)
+        cid = r_borr.data['actividad']['actividad_id']
+        r_pub_fail = self.client.patch(f'/api/superadmin/actividades/{cid}/', {'estado': 'publicado'}, format='json')
+        self.assertEqual(r_pub_fail.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(r_pub_fail.data['codigo'], 'curso_sin_contenido_publicable')
