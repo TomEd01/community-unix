@@ -258,6 +258,7 @@ class SuperAdminActividadSerializer(serializers.Serializer):
     )
     confirmar_cancelacion_curso = serializers.BooleanField(required=False, default=False)
     motivo_cancelacion = serializers.CharField(max_length=240, required=False, allow_blank=True, default='')
+    anular_por_error_administrativo = serializers.BooleanField(required=False, default=False)
 
     def validate_pin_asistencia(self, value):
         return validar_pin_asistencia(value)
