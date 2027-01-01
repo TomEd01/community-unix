@@ -94,6 +94,8 @@ from .servicios_cierre import (
     HORAS_VENTANA_CIERRE,
     cerrar_asistencia_actividad_si_vencio,
     cerrar_asistencias_vencidas_de_usuario,
+    penalizar_cursos_hijos_inconclusos,
+    procesar_cancelacion_curso,
 )
 from .servicios_recordatorios import generar_recordatorios_pendientes_de_usuario
 
@@ -1373,9 +1375,15 @@ class SuperAdminMacroEventoDetailView(APIView):
                         solicitudes_rechazadas += rechazar_solicitudes_pendientes_con_notificacion(
                             act_recl, request.user, ahora, "el Evento Padre fue finalizado"
                         )
+                penalizaciones_cursos = 0
                 if ids_cursos_activos:
-                    # Cierra el curso; los registros de alumnos en 'cursando' quedan intactos
+                    # Cierra el curso, conserva los registros históricos y penaliza alumnos inconclusos (DEC-038 / DEC-046)
                     evento.actividades.filter(id__in=ids_cursos_activos).update(estado='finalizada')
+                    cursos_finalizados = [a for a in hijas_afectadas if a.id in ids_cursos_activos]
+                    res_pen_cursos = penalizar_cursos_hijos_inconclusos(
+                        cursos_finalizados, evento, ahora=ahora
+                    )
+                    penalizaciones_cursos = res_pen_cursos["penalizaciones_aplicadas"]
                 if ids_presenciales_activos:
                     # Cierra inscripciones sin tocar fecha_fin, preservando ventana de +24 h
                     evento.actividades.filter(id__in=ids_presenciales_activos).update(estado='finalizada')
@@ -1387,6 +1395,7 @@ class SuperAdminMacroEventoDetailView(APIView):
                     "reclutando_canceladas": len(ids_reclutando),
                     "solicitudes_pendientes_rechazadas": solicitudes_rechazadas,
                     "cursos_finalizados": len(ids_cursos_activos),
+                    "cursos_inconclusos_penalizados": penalizaciones_cursos,
                     "presenciales_finalizados": len(ids_presenciales_activos),
                 }
 
@@ -1744,6 +1753,7 @@ class SuperAdminActividadDetailView(APIView):
 
         # Agrega la confirmación obligatoria al cancelar un Curso
         motivo_cancelacion = (safe_data.get('motivo_cancelacion') or '').strip()
+        anular_por_error = bool(safe_data.get('anular_por_error_administrativo', False))
         if estado_anterior != 'cancelada' and estado_final == 'cancelada' and tipo_final == 'Curso':
             if not safe_data.get('confirmar_cancelacion_curso', False) or not motivo_cancelacion:
                 return Response(
@@ -1768,11 +1778,20 @@ class SuperAdminActividadDetailView(APIView):
             if estado_anterior != 'finalizada' and actividad.estado == 'finalizada':
                 promover_externos_a_invitado_integracion([actividad])
                 
+            resumen_cancelacion_curso = None
             if estado_anterior != 'cancelada' and actividad.estado == 'cancelada':
-                revocar_folios_actividades(
-                    [actividad.id],
-                    motivo_cancelacion or f"Actividad '{actividad.titulo}' cancelada.",
-                )
+                if actividad.tipo == 'Curso':
+                    resumen_cancelacion_curso = procesar_cancelacion_curso(
+                        actividad,
+                        motivo_cancelacion=motivo_cancelacion,
+                        ejecutado_por=request.user,
+                        anular_por_error_administrativo=anular_por_error,
+                    )
+                else:
+                    revocar_folios_actividades(
+                        [actividad.id],
+                        motivo_cancelacion or f"Actividad '{actividad.titulo}' cancelada.",
+                    )
 
         actividad = Actividad.objects.select_related(
             'macro_evento', 'instructor__usuario', 'instructor_respaldo__usuario'
@@ -1787,6 +1806,8 @@ class SuperAdminActividadDetailView(APIView):
         }
         if auto_rechazadas:
             respuesta["solicitudes_pendientes_auto_rechazadas"] = auto_rechazadas
+        if resumen_cancelacion_curso is not None:
+            respuesta["resumen_cancelacion_curso"] = resumen_cancelacion_curso
 
         return Response(respuesta, status=status.HTTP_200_OK)
 
@@ -1817,6 +1838,7 @@ class SuperAdminActividadDetailView(APIView):
 
         payload_del = request.data if isinstance(request.data, dict) else {}
         motivo_cancelacion = str(payload_del.get('motivo_cancelacion') or '').strip()
+        anular_por_error = bool(payload_del.get('anular_por_error_administrativo', False))
         if actividad.tipo == 'Curso':
             confirmado = bool(payload_del.get('confirmar_cancelacion_curso', False))
             if not confirmado or not motivo_cancelacion:
@@ -1828,22 +1850,33 @@ class SuperAdminActividadDetailView(APIView):
                     status=status.HTTP_409_CONFLICT,
                 )
 
-        actividad.estado = 'cancelada'
-        actividad.save(update_fields=['estado'])
-        caducar_invitaciones_activas_de_actividades([actividad.id])
-        revocar_folios_actividades(
-            [actividad.id],
-            motivo_cancelacion or f"Actividad '{actividad.titulo}' cancelada.",
-        )
+        resumen_cancelacion_curso = None
+        with transaction.atomic():
+            actividad.estado = 'cancelada'
+            actividad.save(update_fields=['estado'])
+            caducar_invitaciones_activas_de_actividades([actividad.id])
+            if actividad.tipo == 'Curso':
+                resumen_cancelacion_curso = procesar_cancelacion_curso(
+                    actividad,
+                    motivo_cancelacion=motivo_cancelacion,
+                    ejecutado_por=request.user,
+                    anular_por_error_administrativo=anular_por_error,
+                )
+            else:
+                revocar_folios_actividades(
+                    [actividad.id],
+                    motivo_cancelacion or f"Actividad '{actividad.titulo}' cancelada.",
+                )
 
-        return Response(
-            {
-                "mensaje": f"La actividad '{actividad.titulo}' fue marcada como cancelada conservando su historial.",
-                "actividad_id": str(actividad.id),
-                "estado": estado_actividad_para_frontend(actividad.estado),
-            },
-            status=status.HTTP_200_OK
-        )
+        respuesta = {
+            "mensaje": f"La actividad '{actividad.titulo}' fue marcada como cancelada conservando su historial.",
+            "actividad_id": str(actividad.id),
+            "estado": estado_actividad_para_frontend(actividad.estado),
+        }
+        if resumen_cancelacion_curso is not None:
+            respuesta["resumen_cancelacion_curso"] = resumen_cancelacion_curso
+
+        return Response(respuesta, status=status.HTTP_200_OK)
 
 # Catálogo público y visibilidad por rol / estado
 class CatalogoMacroEventosView(APIView):
