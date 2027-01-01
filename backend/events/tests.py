@@ -13,8 +13,9 @@ from .niveles import obtener_resumen_nivel_usuario
 from django.core.cache import cache
 from unittest.mock import patch
 from rest_framework.throttling import ScopedRateThrottle
+from .cursos_schema import extraer_mapa_bloques_curso
 from .views import CheckinPinView
-from .folios import obtener_o_crear_folio_actividad, obtener_o_crear_folio_evento
+from .folios import obtener_o_crear_folio_actividad, obtener_o_crear_folio_evento, obtener_o_crear_folio_cinco_exposiciones
 from accounts.models import Instructor, Usuario, Alumno, Externo, HorarioClase, VinculoAlumno
 from .models import (
     Actividad,
@@ -1849,6 +1850,21 @@ class BE08CheckinPresencialPinGpsTests(APITestCase):
                 'estado': 'publicado',
                 'pin_asistencia': '123456',
                 'instructor_respaldo_id': self.inst.id,
+                'contenido_bloques': [
+                    {
+                        'titulo': 'Módulo 1',
+                        'orden': 1,
+                        'temas': [
+                            {
+                                'titulo': 'Tema 1',
+                                'orden': 1,
+                                'bloques': [
+                                    {'tipo': 'parrafo', 'orden': 1, 'contenido': {'texto': 'Contenido inicial.'}},
+                                ],
+                            }
+                        ],
+                    }
+                ],
             },
             format='json',
         )
@@ -2690,3 +2706,660 @@ class BEHotfixOla2RegresionTests(APITestCase):
         self.assertFalse(det_venc['ventana_checkin_abierta'])
         self.assertTrue(det_venc['pasa_a_revision_manual'])
         self.assertEqual(det_venc['siguiente_paso'], 'revision_manual')
+
+
+@override_settings(REST_FRAMEWORK=REST_SIN_THROTTLE)
+class BE11AFolioCincoExposicionesTests(APITestCase):
+    @classmethod
+    def setUpClass(cls):
+        asegurar_tablas_events_en_memoria()
+        super().setUpClass()
+
+    def setUp(self):
+        self.admin = Usuario.objects.create_user(email='adm.be11a@cancun.tecnm.mx', nombre_completo='Admin BE11A')
+        self.admin.rol = 'Instructor'
+        self.admin.is_superuser = True
+        self.admin.save()
+        Instructor.objects.create(
+            usuario=self.admin, numero_control='INS-11A', procedencia='ITC',
+            departamento='Sistemas', especialidad='UNIX', grado_academico='Maestría',
+        )
+
+        self.profe = Usuario.objects.create_user(email='prof.be11a@cancun.tecnm.mx', nombre_completo='Profe BE11A')
+        self.profe.rol = 'Instructor'
+        self.profe.save()
+        Instructor.objects.create(
+            usuario=self.profe, numero_control='INS-11B', procedencia='ITC',
+            departamento='Sistemas', especialidad='Redes', grado_academico='Maestría',
+        )
+
+        self.alumno = Usuario.objects.create_user(email='al.be11a@cancun.tecnm.mx', nombre_completo='Alumno Expositor 5x')
+        self.alumno.rol = 'Alumno'
+        self.alumno.save()
+        Alumno.objects.create(usuario=self.alumno, numero_control='21531101', procedencia='ITC', turno='mixto')
+
+        self.externo = Usuario.objects.create_user(email='ext.be11a@empresa.com', nombre_completo='Externo BE11A')
+        self.externo.rol = 'Externo'
+        self.externo.save()
+        Externo.objects.create(
+            usuario=self.externo, tipo_experiencia='Trabajo en el sector',
+            organizacion='UnixLab', estado_integracion='integrado',
+        )
+
+    def autenticar(self, user):
+        refresh = RefreshToken.for_user(user)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {refresh.access_token}')
+
+    def test_formato_idempotencia_restriccion_rol_y_lectura_en_mis_folios_y_verificador(self):
+        # Rechaza Instructor y Externo
+        with self.assertRaises(ValueError):
+            obtener_o_crear_folio_cinco_exposiciones(self.profe)
+        with self.assertRaises(ValueError):
+            obtener_o_crear_folio_cinco_exposiciones(self.externo)
+
+        # Emisión e idempotencia para Alumno
+        folio1, creado1 = obtener_o_crear_folio_cinco_exposiciones(self.alumno, emitido_por=self.admin)
+        folio2, creado2 = obtener_o_crear_folio_cinco_exposiciones(self.alumno, emitido_por=self.admin)
+        self.assertTrue(creado1)
+        self.assertFalse(creado2)
+        self.assertEqual(folio1.id, folio2.id)
+        self.assertEqual(folio1.codigo, folio2.codigo)
+        self.assertIsNone(folio1.actividad_id)
+        self.assertIsNone(folio1.macro_evento_id)
+        self.assertEqual(folio1.tipo_logro, 'cinco_exposiciones')
+        self.assertRegex(folio1.codigo, r'^UNIX-EXP5-21531101-\d{5}$')
+
+        # Lectura limpia en /api/mis-folios/
+        self.autenticar(self.alumno)
+        res_mis = self.client.get('/api/mis-folios/')
+        self.assertEqual(res_mis.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(res_mis.data), 1)
+        item = res_mis.data[0]
+        self.assertEqual(item['codigo'], folio1.codigo)
+        self.assertEqual(item['tipo_folio'], 'cinco_exposiciones')
+        self.assertEqual(item['estado_actual'], 'vigente')
+        self.assertTrue(item['valido'])
+        self.assertIsNone(item['evento_titulo'])
+        self.assertIsNone(item['actividad_titulo'])
+
+        # Lectura limpia en /api/folios/verificar/<codigo>/
+        self.autenticar(self.profe)
+        res_ver = self.client.get(f'/api/folios/verificar/{folio1.codigo}/')
+        self.assertEqual(res_ver.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_ver.data['tipo_folio'], 'cinco_exposiciones')
+        self.assertEqual(res_ver.data['estado_actual'], 'vigente')
+        self.assertTrue(res_ver.data['valido'])
+        self.assertEqual(res_ver.data['nombre_miembro'], 'Alumno Expositor 5x')
+        self.assertEqual(res_ver.data['numero_control'], '21531101')
+
+        # Si el folio es revocado -> estado_actual='revocado' y valido=False
+        folio1.revocado_at = timezone.now()
+        folio1.motivo_revocacion = 'Corrección administrativa de conteo'
+        folio1.save(update_fields=['revocado_at', 'motivo_revocacion'])
+
+        res_rev = self.client.get(f'/api/folios/verificar/{folio1.codigo}/')
+        self.assertEqual(res_rev.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_rev.data['estado_actual'], 'revocado')
+        self.assertFalse(res_rev.data['valido'])
+
+
+@override_settings(REST_FRAMEWORK=REST_SIN_THROTTLE)
+class BE12RecordatoriosProgramadosTests(APITestCase):
+    @classmethod
+    def setUpClass(cls):
+        asegurar_tablas_events_en_memoria()
+        super().setUpClass()
+
+    def setUp(self):
+        self.admin = Usuario.objects.create_user(email='adm.be12@cancun.tecnm.mx', nombre_completo='Admin BE12')
+        self.admin.rol = 'Instructor'
+        self.admin.is_superuser = True
+        self.admin.save()
+        self.inst = Instructor.objects.create(
+            usuario=self.admin, numero_control='INS-12A', procedencia='ITC',
+            departamento='Sistemas', especialidad='UNIX', grado_academico='Maestría',
+        )
+
+        self.al_asist = Usuario.objects.create_user(email='asist.be12@cancun.tecnm.mx', nombre_completo='Alumno Asistente')
+        self.al_asist.rol = 'Alumno'
+        self.al_asist.save()
+        Alumno.objects.create(usuario=self.al_asist, numero_control='21531201', procedencia='ITC', turno='mixto')
+
+        self.al_exp = Usuario.objects.create_user(email='exp.be12@cancun.tecnm.mx', nombre_completo='Alumno Expositor')
+        self.al_exp.rol = 'Alumno'
+        self.al_exp.save()
+        Alumno.objects.create(usuario=self.al_exp, numero_control='21531202', procedencia='ITC', turno='mixto')
+
+        self.al_cancel = Usuario.objects.create_user(email='canc.be12@cancun.tecnm.mx', nombre_completo='Alumno Cancelado')
+        self.al_cancel.rol = 'Alumno'
+        self.al_cancel.save()
+        Alumno.objects.create(usuario=self.al_cancel, numero_control='21531203', procedencia='ITC', turno='mixto')
+
+        self.al_ambos = Usuario.objects.create_user(email='ambos.be12@cancun.tecnm.mx', nombre_completo='Alumno Doble Rol')
+        self.al_ambos.rol = 'Alumno'
+        self.al_ambos.save()
+        Alumno.objects.create(usuario=self.al_ambos, numero_control='21531204', procedencia='ITC', turno='mixto')
+
+    def autenticar(self, user):
+        refresh = RefreshToken.for_user(user)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {refresh.access_token}')
+
+    def test_recordatorio_evento_24h_ventana_y_exclusiones(self):
+        ahora = timezone.now()
+        ev_ok = MacroEvento.objects.create(
+            titulo='Semana UNIX 12h', estado='publicado',
+            fecha_inicio=ahora + timedelta(hours=12), fecha_fin=ahora + timedelta(days=2),
+            lugar='Auditorio ITC', creado_por=self.admin,
+        )
+        ev_lejos = MacroEvento.objects.create(
+            titulo='Semana Lejana 30h', estado='publicado',
+            fecha_inicio=ahora + timedelta(hours=30), fecha_fin=ahora + timedelta(days=3),
+            creado_por=self.admin,
+        )
+        ev_pasado = MacroEvento.objects.create(
+            titulo='Semana Iniciada', estado='publicado',
+            fecha_inicio=ahora - timedelta(minutes=10), fecha_fin=ahora + timedelta(days=1),
+            creado_por=self.admin,
+        )
+        ev_recl = MacroEvento.objects.create(
+            titulo='Semana Reclutando', estado='reclutando',
+            fecha_inicio=ahora + timedelta(hours=10), fecha_fin=ahora + timedelta(days=2),
+            creado_por=self.admin,
+        )
+        ev_canc = MacroEvento.objects.create(
+            titulo='Semana Cancelada', estado='cancelado',
+            fecha_inicio=ahora + timedelta(hours=10), fecha_fin=ahora + timedelta(days=2),
+            creado_por=self.admin,
+        )
+        ev_contenedor = MacroEvento.objects.create(
+            titulo='Actividades Generales UNIX', estado='publicado',
+            fecha_inicio=ahora + timedelta(hours=6), creado_por=self.admin,
+        )
+
+        for ev in (ev_ok, ev_lejos, ev_pasado, ev_recl, ev_canc, ev_contenedor):
+            InscripcionMacro.objects.create(usuario=self.al_asist, macro_evento=ev, estado='reservada')
+        InscripcionMacro.objects.create(usuario=self.al_cancel, macro_evento=ev_ok, estado='cancelada')
+
+        call_command('enviar_recordatorios_pendientes')
+
+        notifs_ok = Notificacion.objects.filter(usuario=self.al_asist, tipo='recordatorio_evento')
+        self.assertEqual(notifs_ok.count(), 1)
+        self.assertEqual(notifs_ok.first().macro_evento_id, ev_ok.id)
+        self.assertIsNone(notifs_ok.first().actividad_id)
+        self.assertEqual(Notificacion.objects.filter(usuario=self.al_cancel).count(), 0)
+
+    def test_recordatorio_taller_foro_1h_audiencia_unificada_y_cero_duplicados(self):
+        ahora = timezone.now()
+        ev_pub = MacroEvento.objects.create(
+            titulo='Congreso Activo', estado='publicado',
+            fecha_inicio=ahora + timedelta(hours=30), fecha_fin=ahora + timedelta(days=3),
+            creado_por=self.admin,
+        )
+        ev_canc = MacroEvento.objects.create(
+            titulo='Congreso Cancelado', estado='cancelado',
+            fecha_inicio=ahora + timedelta(minutes=40), creado_por=self.admin,
+        )
+
+        taller_ok = Actividad.objects.create(
+            macro_evento=ev_pub, titulo='Taller Kernel', tipo='Taller', estado='publicada',
+            fecha_inicio=ahora + timedelta(minutes=40), fecha_fin=ahora + timedelta(hours=2),
+            lugar='Centro de Cómputo', pin_asistencia='112233',
+            instructor=self.inst, instructor_respaldo=self.inst, creado_por=self.admin,
+        )
+        foro_ok = Actividad.objects.create(
+            macro_evento=ev_pub, titulo='Foro Open Source', tipo='Foro', estado='publicada',
+            fecha_inicio=ahora + timedelta(minutes=30), fecha_fin=ahora + timedelta(hours=2),
+            lugar='Auditorio', pin_asistencia='445566',
+            instructor=self.inst, instructor_respaldo=self.inst, creado_por=self.admin,
+        )
+        curso_excl = Actividad.objects.create(
+            macro_evento=ev_pub, titulo='Curso Git', tipo='Curso', estado='publicada',
+            fecha_inicio=ahora + timedelta(minutes=30),
+            instructor=self.inst, instructor_respaldo=self.inst, creado_por=self.admin,
+        )
+        taller_padre_canc = Actividad.objects.create(
+            macro_evento=ev_canc, titulo='Taller Hijo Cancelado', tipo='Taller', estado='publicada',
+            fecha_inicio=ahora + timedelta(minutes=30), fecha_fin=ahora + timedelta(hours=2),
+            pin_asistencia='998877', instructor=self.inst, instructor_respaldo=self.inst, creado_por=self.admin,
+        )
+
+        # Taller: asistente activo, expositor aprobado, inscripción cancelada y usuario con doble rol
+        AsistenciaActividad.objects.create(usuario=self.al_asist, actividad=taller_ok, estado='por_asistir')
+        ActividadExpositor.objects.create(actividad=taller_ok, usuario=self.al_exp, origen='manual', asignado_por=self.admin)
+        AsistenciaActividad.objects.create(usuario=self.al_cancel, actividad=taller_ok, estado='cancelada', cancelada_at=ahora)
+        AsistenciaActividad.objects.create(usuario=self.al_ambos, actividad=taller_ok, estado='por_asistir')
+        ActividadExpositor.objects.create(actividad=taller_ok, usuario=self.al_ambos, origen='manual', asignado_por=self.admin)
+
+        # Foro + Curso + Taller de padre cancelado
+        AsistenciaActividad.objects.create(usuario=self.al_asist, actividad=foro_ok, estado='por_asistir')
+        AsistenciaActividad.objects.create(usuario=self.al_asist, actividad=curso_excl, estado='cursando')
+        AsistenciaActividad.objects.create(usuario=self.al_asist, actividad=taller_padre_canc, estado='por_asistir')
+
+        # Ejecutar 2 veces seguidas el comando + disparos perezosos en endpoints -> CERO duplicados
+        call_command('enviar_recordatorios_pendientes')
+        call_command('enviar_recordatorios_pendientes')
+
+        self.autenticar(self.al_asist)
+        res_notifs = self.client.get('/api/notificaciones/')
+        self.assertEqual(res_notifs.status_code, status.HTTP_200_OK)
+        self.assertEqual(self.client.get('/api/mis-inscripciones/').status_code, status.HTTP_200_OK)
+
+        # al_asist recibe exactamente 2 avisos: 1 recordatorio_taller y 1 recordatorio_foro (ni Curso ni padre cancelado)
+        tipos_asist = list(
+            Notificacion.objects.filter(usuario=self.al_asist).values_list('tipo', flat=True).order_by('tipo')
+        )
+        self.assertEqual(tipos_asist, ['recordatorio_foro', 'recordatorio_taller'])
+
+        # al_exp recibe 1 aviso de taller con contexto de expositor
+        notifs_exp = Notificacion.objects.filter(usuario=self.al_exp)
+        self.assertEqual(notifs_exp.count(), 1)
+        self.assertEqual(notifs_exp.first().tipo, 'recordatorio_taller')
+        self.assertIn('expositor', notifs_exp.first().mensaje.lower())
+
+        # al_ambos recibe 1 único aviso deduplicado con prioridad al contexto de expositor
+        notifs_ambos = Notificacion.objects.filter(usuario=self.al_ambos)
+        self.assertEqual(notifs_ambos.count(), 1)
+        self.assertIn('expositor', notifs_ambos.first().mensaje.lower())
+
+        # al_cancel no recibe nada
+        self.assertEqual(Notificacion.objects.filter(usuario=self.al_cancel).count(), 0)
+
+    def test_disparo_perezoso_crea_recordatorio_al_consultar_notificaciones_sin_cron(self):
+        ahora = timezone.now()
+        ev = MacroEvento.objects.create(
+            titulo='Evento Perezoso 5h', estado='publicado',
+            fecha_inicio=ahora + timedelta(hours=5), fecha_fin=ahora + timedelta(days=1),
+            creado_por=self.admin,
+        )
+        InscripcionMacro.objects.create(usuario=self.al_asist, macro_evento=ev, estado='reservada')
+
+        # Sin correr el comando, GET /api/notificaciones/ dispara la creación idempotente
+        self.autenticar(self.al_asist)
+        r1 = self.client.get('/api/notificaciones/')
+        r2 = self.client.get('/api/notificaciones/')
+        self.assertEqual(r1.status_code, status.HTTP_200_OK)
+        self.assertEqual(r1.data['no_leidas_count'], 1)
+        self.assertEqual(r1.data['notificaciones'][0]['tipo'], 'recordatorio_evento')
+        self.assertEqual(r2.data['no_leidas_count'], 1)
+        self.assertEqual(Notificacion.objects.filter(usuario=self.al_asist).count(), 1)
+
+
+@override_settings(REST_FRAMEWORK=REST_SIN_THROTTLE)
+class BE10ACursosSchemaYValidacionTests(APITestCase):
+    @classmethod
+    def setUpClass(cls):
+        asegurar_tablas_events_en_memoria()
+        super().setUpClass()
+
+    def setUp(self):
+        self.admin = Usuario.objects.create_user(email='adm.be10a@cancun.tecnm.mx', nombre_completo='Admin BE10A')
+        self.admin.rol = 'Instructor'
+        self.admin.is_superuser = True
+        self.admin.save()
+        self.inst = Instructor.objects.create(
+            usuario=self.admin, numero_control='INS-10A', procedencia='ITC',
+            departamento='Sistemas', especialidad='UNIX', grado_academico='Maestría',
+        )
+
+    def autenticar(self, user):
+        refresh = RefreshToken.for_user(user)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {refresh.access_token}')
+
+    def _contenido_completo_7_bloques(self):
+        return [
+            {
+                "titulo": "Módulo 1: Fundamentos UNIX",
+                "orden": 1,
+                "temas": [
+                    {
+                        "titulo": "Tema 1.1: Terminal y Recursos",
+                        "orden": 1,
+                        "bloques": [
+                            {"tipo": "titulo", "orden": 1, "contenido": {"texto": "Introducción", "nivel": 2}},
+                            {"tipo": "parrafo", "orden": 2, "contenido": {"texto": "Usa `ls -la` para **listar** archivos *ocultos*."}},
+                            {"tipo": "lista", "orden": 3, "contenido": {"estilo": "vinetas", "items": ["**Primer** paso", "Usa `cd`"]}},
+                            {"tipo": "imagen", "orden": 4, "contenido": {"url": "https://cdn.unixitc.mx/diagrama.png", "pie": "Árbol UNIX"}},
+                            {"tipo": "video", "orden": 5, "contenido": {"url": "https://youtu.be/dQw4w9WgXcQ"}},
+                        ],
+                        "subtemas": [
+                            {
+                                "titulo": "Subtema 1.1.1: Documentación y Enlaces",
+                                "orden": 1,
+                                "bloques": [
+                                    {
+                                        "tipo": "documento",
+                                        "orden": 1,
+                                        "contenido": {
+                                            "url": "https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWx/view?usp=sharing",
+                                            "titulo": "Guía PDF",
+                                        },
+                                    },
+                                    {
+                                        "tipo": "enlace_externo",
+                                        "orden": 2,
+                                        "contenido": {"url": "https://man7.org/linux/man-pages/", "etiqueta": "Man Pages"},
+                                    },
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ]
+
+    def test_curso_jerarquia_7_bloques_normaliza_uuids_youtube_drive_y_mapa_bloques(self):
+        self.autenticar(self.admin)
+        res = self.client.post(
+            '/api/superadmin/actividades/',
+            {
+                'titulo': 'Curso Linux Completo',
+                'tipo': 'curso',
+                'estado': 'publicado',
+                'instructor_respaldo_id': self.inst.id,
+                'contenido_bloques': self._contenido_completo_7_bloques(),
+            },
+            format='json',
+        )
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED, res.data)
+        contenido = res.data['actividad']['contenido_bloques']
+
+        mod = contenido[0]
+        tema = mod['temas'][0]
+        subtema = tema['subtemas'][0]
+
+        # UUIDs generados automáticamente y defaults de obligatorio
+        self.assertTrue(len(mod['id']) == 36)
+        self.assertFalse(tema['bloques'][0]['obligatorio'])  # titulo -> default False
+        self.assertTrue(tema['bloques'][1]['obligatorio'])   # parrafo -> default True
+
+        # Video normalizado a embed_url y video_id
+        video_blq = tema['bloques'][4]['contenido']
+        self.assertEqual(video_blq['video_id'], 'dQw4w9WgXcQ')
+        self.assertEqual(video_blq['embed_url'], 'https://www.youtube.com/embed/dQw4w9WgXcQ')
+
+        # Documento Drive normalizado a /preview
+        doc_blq = subtema['bloques'][0]['contenido']
+        self.assertEqual(
+            doc_blq['url'],
+            'https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWx/preview',
+        )
+
+        # Helper extraer_mapa_bloques_curso cubre los 7 bloques (5 directos + 2 en subtema)
+        mapa = extraer_mapa_bloques_curso(contenido)
+        self.assertEqual(len(mapa), 7)
+        self.assertIsNone(mapa[tema['bloques'][0]['id']]['subtema_id'])
+        self.assertEqual(mapa[subtema['bloques'][0]['id']]['subtema_id'], subtema['id'])
+
+    def test_rechazos_de_seguridad_html_markdown_enlaces_youtube_drive_y_publicacion_vacia(self):
+        self.autenticar(self.admin)
+
+        def crear_curso_con_bloque(bloque, estado='borrador'):
+            return self.client.post(
+                '/api/superadmin/actividades/',
+                {
+                    'titulo': 'Curso Validacion',
+                    'tipo': 'curso',
+                    'estado': estado,
+                    'instructor_respaldo_id': self.inst.id,
+                    'contenido_bloques': [
+                        {'titulo': 'M1', 'temas': [{'titulo': 'T1', 'bloques': [bloque]}]}
+                    ],
+                },
+                format='json',
+            )
+
+        # 1. HTML prohibido (<script>, <img>, <a>)
+        for html_mal in ('<script>alert(1)</script>', '<img src=x onerror=alert(1)>', '<a href="https://evil.com">click</a>'):
+            r = crear_curso_con_bloque({'tipo': 'parrafo', 'contenido': {'texto': html_mal}})
+            self.assertEqual(r.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertEqual(r.data['codigo'], 'html_no_permitido')
+
+        # 2. Enlace o imagen en Markdown dentro de parrafo o lista
+        r_md_link = crear_curso_con_bloque({'tipo': 'parrafo', 'contenido': {'texto': 'Visita [aquí](https://example.com)'}})
+        self.assertEqual(r_md_link.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(r_md_link.data['codigo'], 'markdown_enlace_no_permitido')
+
+        r_md_img = crear_curso_con_bloque({'tipo': 'lista', 'contenido': {'estilo': 'vinetas', 'items': ['![foto](https://x.com/a.png)']}})
+        self.assertEqual(r_md_img.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(r_md_img.data['codigo'], 'markdown_enlace_no_permitido')
+
+        # 3. Google Drive rechazado en bloque video
+        r_vid = crear_curso_con_bloque({
+            'tipo': 'video',
+            'contenido': {'url': 'https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWx/view'},
+        })
+        self.assertEqual(r_vid.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(r_vid.data['codigo'], 'video_solo_youtube')
+
+        # 4. Host no-Drive rechazado en bloque documento
+        r_doc = crear_curso_con_bloque({
+            'tipo': 'documento',
+            'contenido': {'url': 'https://dropbox.com/s/archivo.pdf'},
+        })
+        self.assertEqual(r_doc.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(r_doc.data['codigo'], 'documento_solo_google_drive')
+
+        # 5. Esquema javascript: rechazado en enlace_externo
+        r_js = crear_curso_con_bloque({
+            'tipo': 'enlace_externo',
+            'contenido': {'url': 'javascript:alert(1)', 'etiqueta': 'Click'},
+        })
+        self.assertEqual(r_js.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # 6. Publicar curso vacío o con solo bloque no obligatorio (titulo) -> 400 curso_sin_contenido_publicable
+        r_vacio = self.client.post(
+            '/api/superadmin/actividades/',
+            {
+                'titulo': 'Curso Vacio',
+                'tipo': 'curso',
+                'estado': 'publicado',
+                'instructor_respaldo_id': self.inst.id,
+                'contenido_bloques': [],
+            },
+            format='json',
+        )
+        self.assertEqual(r_vacio.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(r_vacio.data['codigo'], 'curso_sin_contenido_publicable')
+
+        r_solo_tit = crear_curso_con_bloque(
+            {'tipo': 'titulo', 'contenido': {'texto': 'Solo título', 'nivel': 2}},
+            estado='publicado',
+        )
+        self.assertEqual(r_solo_tit.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(r_solo_tit.data['codigo'], 'curso_sin_contenido_publicable')
+
+        # 7. Borrador vacío sí se permite, pero PATCH a publicado sin agregar contenido falla con 400
+        r_borr = self.client.post(
+            '/api/superadmin/actividades/',
+            {
+                'titulo': 'Curso Borrador Vacio',
+                'tipo': 'curso',
+                'estado': 'borrador',
+                'instructor_respaldo_id': self.inst.id,
+            },
+            format='json',
+        )
+        self.assertEqual(r_borr.status_code, status.HTTP_201_CREATED)
+        cid = r_borr.data['actividad']['actividad_id']
+        r_pub_fail = self.client.patch(f'/api/superadmin/actividades/{cid}/', {'estado': 'publicado'}, format='json')
+        self.assertEqual(r_pub_fail.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(r_pub_fail.data['codigo'], 'curso_sin_contenido_publicable')
+
+    def test_finalizar_evento_padre_penaliza_alumnos_en_curso_hijo_inconcluso_e_idempotencia(self):
+        ahora = timezone.now()
+        ev = MacroEvento.objects.create(
+            titulo='Semana Cursos Hijos',
+            estado='publicado',
+            fecha_inicio=ahora - timedelta(days=5),
+            fecha_fin=ahora - timedelta(hours=1),
+            creado_por=self.admin,
+        )
+        curso_hijo = Actividad.objects.create(
+            macro_evento=ev,
+            titulo='Curso Bash Hijo',
+            tipo='Curso',
+            estado='publicada',
+            puntos_xp=80,
+            instructor=self.inst,
+            instructor_respaldo=self.inst,
+            creado_por=self.admin,
+            contenido_bloques=self._contenido_completo_7_bloques(),
+        )
+
+        # Perfiles de prueba
+        al_por_asistir = Usuario.objects.create_user(email='pa.be10a@cancun.tecnm.mx', nombre_completo='Al Por Asistir')
+        al_por_asistir.rol = 'Alumno'; al_por_asistir.save()
+        Alumno.objects.create(usuario=al_por_asistir, numero_control='21531011', procedencia='ITC')
+
+        al_cursando = Usuario.objects.create_user(email='cur.be10a@cancun.tecnm.mx', nombre_completo='Al Cursando')
+        al_cursando.rol = 'Alumno'; al_cursando.save()
+        Alumno.objects.create(usuario=al_cursando, numero_control='21531012', procedencia='ITC')
+
+        al_terminado = Usuario.objects.create_user(email='ter.be10a@cancun.tecnm.mx', nombre_completo='Al Terminado')
+        al_terminado.rol = 'Alumno'; al_terminado.save()
+        Alumno.objects.create(usuario=al_terminado, numero_control='21531013', procedencia='ITC')
+
+        al_cancelada = Usuario.objects.create_user(email='can.be10a@cancun.tecnm.mx', nombre_completo='Al Cancelada')
+        al_cancelada.rol = 'Alumno'; al_cancelada.save()
+        Alumno.objects.create(usuario=al_cancelada, numero_control='21531014', procedencia='ITC')
+
+        profe_cur = Usuario.objects.create_user(email='prof.be10a@cancun.tecnm.mx', nombre_completo='Profe Cursando')
+        profe_cur.rol = 'Instructor'; profe_cur.save()
+        Instructor.objects.create(
+            usuario=profe_cur, numero_control='INS-10P', procedencia='ITC',
+            departamento='Sistemas', especialidad='Linux', grado_academico='Maestría',
+        )
+
+        ext_cur = Usuario.objects.create_user(email='ext.be10a@empresa.com', nombre_completo='Externo Cursando')
+        ext_cur.rol = 'Externo'; ext_cur.save()
+        Externo.objects.create(
+            usuario=ext_cur, tipo_experiencia='Trabajo en el sector',
+            organizacion='Tech', estado_integracion='integrado',
+        )
+
+        AsistenciaActividad.objects.create(usuario=al_por_asistir, actividad=curso_hijo, estado='por_asistir')
+        AsistenciaActividad.objects.create(usuario=al_cursando, actividad=curso_hijo, estado='cursando')
+        AsistenciaActividad.objects.create(usuario=al_terminado, actividad=curso_hijo, estado='terminado')
+        AsistenciaActividad.objects.create(usuario=al_cancelada, actividad=curso_hijo, estado='cancelada', cancelada_at=ahora)
+        AsistenciaActividad.objects.create(usuario=profe_cur, actividad=curso_hijo, estado='cursando')
+        AsistenciaActividad.objects.create(usuario=ext_cur, actividad=curso_hijo, estado='cursando')
+
+        self.autenticar(self.admin)
+        res = self.client.patch(
+            f'/api/superadmin/macro-eventos/{ev.id}/',
+            {'estado': 'finalizado', 'confirmar_cierre_activas': True},
+            format='json',
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
+        self.assertEqual(res.data['resumen_cierre']['cursos_finalizados'], 1)
+        self.assertEqual(res.data['resumen_cierre']['cursos_inconclusos_penalizados'], 2)
+
+        curso_hijo.refresh_from_db()
+        self.assertEqual(curso_hijo.estado, 'finalizada')
+        # Se conservan intactas las 6 filas históricas en asistencias_actividad
+        self.assertEqual(AsistenciaActividad.objects.filter(actividad=curso_hijo).count(), 6)
+
+        # Penalización -195 XP + notificación solo a al_por_asistir y al_cursando
+        for usr in (al_por_asistir, al_cursando):
+            pen = HistorialXP.objects.filter(usuario=usr, tipo='penalizacion_curso_incompleto')
+            self.assertEqual(pen.count(), 1)
+            self.assertEqual(pen.first().cantidad, -195)
+            self.assertEqual(pen.first().referencia_id, curso_hijo.id)
+            self.assertEqual(Notificacion.objects.filter(usuario=usr, tipo='penalizacion', actividad=curso_hijo).count(), 1)
+
+        # Cero penalización a terminado, cancelada, Instructor y Externo
+        for usr in (al_terminado, al_cancelada, profe_cur, ext_cur):
+            self.assertEqual(HistorialXP.objects.filter(usuario=usr).count(), 0)
+            self.assertEqual(Notificacion.objects.filter(usuario=usr, tipo='penalizacion').count(), 0)
+
+        # Re-invocar el servicio de cierre es estrictamente idempotente (0 duplicados)
+        from .servicios_cierre import penalizar_cursos_hijos_inconclusos
+        res_dup = penalizar_cursos_hijos_inconclusos([curso_hijo], ev)
+        self.assertEqual(res_dup['penalizaciones_aplicadas'], 0)
+        self.assertEqual(res_dup['notificaciones_enviadas'], 0)
+
+    def test_cancelacion_excepcional_curso_preserva_terminados_y_soporta_anulacion_administrativa(self):
+        ev = MacroEvento.objects.create(titulo='Ev Cancel Curso', estado='publicado', creado_por=self.admin)
+
+        al_ter = Usuario.objects.create_user(email='terc.be10a@cancun.tecnm.mx', nombre_completo='Alumno Terminado')
+        al_ter.rol = 'Alumno'; al_ter.save()
+        Alumno.objects.create(usuario=al_ter, numero_control='21531021', procedencia='ITC')
+
+        al_inc = Usuario.objects.create_user(email='incc.be10a@cancun.tecnm.mx', nombre_completo='Alumno Cursando')
+        al_inc.rol = 'Alumno'; al_inc.save()
+        Alumno.objects.create(usuario=al_inc, numero_control='21531022', procedencia='ITC')
+
+        # Caso A: Cancelación normal de curso -> 0 penalización, revoca inconcluso, preserva folio y XP de terminado
+        curso_a = Actividad.objects.create(
+            macro_evento=ev, titulo='Curso Cancelacion Normal', tipo='Curso', estado='publicada',
+            puntos_xp=100, instructor=self.inst, instructor_respaldo=self.inst, creado_por=self.admin,
+            contenido_bloques=self._contenido_completo_7_bloques(),
+        )
+        AsistenciaActividad.objects.create(usuario=al_ter, actividad=curso_a, estado='terminado')
+        AsistenciaActividad.objects.create(usuario=al_inc, actividad=curso_a, estado='cursando')
+        folio_ter_a, _ = obtener_o_crear_folio_actividad(al_ter, curso_a)
+        folio_inc_a, _ = obtener_o_crear_folio_actividad(al_inc, curso_a)
+        HistorialXP.objects.create(
+            usuario=al_ter, cantidad=100, tipo='curso_completado',
+            referencia_tipo='actividad', referencia_id=curso_a.id,
+            clave_idempotencia=f'test-cc-{curso_a.id}-{al_ter.id}', descripcion='Curso completado',
+        )
+
+        self.autenticar(self.admin)
+        res_a = self.client.delete(
+            f'/api/superadmin/actividades/{curso_a.id}/',
+            {'confirmar_cancelacion_curso': True, 'motivo_cancelacion': 'Cambio de plan de estudios'},
+            format='json',
+        )
+        self.assertEqual(res_a.status_code, status.HTTP_200_OK, res_a.data)
+        self.assertEqual(res_a.data['resumen_cancelacion_curso']['terminados_preservados'], 1)
+        self.assertEqual(res_a.data['resumen_cancelacion_curso']['folios_revocados'], 1)
+
+        folio_ter_a.refresh_from_db()
+        folio_inc_a.refresh_from_db()
+        self.assertIsNone(folio_ter_a.revocado_at)
+        self.assertIsNotNone(folio_inc_a.revocado_at)
+        # Cero penalización -195 XP al alumno en cursando, y el alumno terminado conserva sus +100 XP
+        self.assertEqual(HistorialXP.objects.filter(usuario=al_inc).count(), 0)
+        self.assertEqual(HistorialXP.objects.filter(usuario=al_ter, tipo='reversion').count(), 0)
+
+        # Caso B: Cancelación con anular_por_error_administrativo=True -> revoca también terminado, revierte XP y notifica
+        curso_b = Actividad.objects.create(
+            macro_evento=ev, titulo='Curso Anulacion Error', tipo='Curso', estado='publicada',
+            puntos_xp=120, instructor=self.inst, instructor_respaldo=self.inst, creado_por=self.admin,
+            contenido_bloques=self._contenido_completo_7_bloques(),
+        )
+        AsistenciaActividad.objects.create(usuario=al_ter, actividad=curso_b, estado='terminado')
+        AsistenciaActividad.objects.create(usuario=al_inc, actividad=curso_b, estado='cursando')
+        folio_ter_b, _ = obtener_o_crear_folio_actividad(al_ter, curso_b)
+        folio_inc_b, _ = obtener_o_crear_folio_actividad(al_inc, curso_b)
+        HistorialXP.objects.create(
+            usuario=al_ter, cantidad=120, tipo='curso_completado',
+            referencia_tipo='actividad', referencia_id=curso_b.id,
+            clave_idempotencia=f'test-cc-{curso_b.id}-{al_ter.id}', descripcion='Curso completado B',
+        )
+
+        res_b = self.client.patch(
+            f'/api/superadmin/actividades/{curso_b.id}/',
+            {
+                'estado': 'cancelado',
+                'confirmar_cancelacion_curso': True,
+                'motivo_cancelacion': 'Curso duplicado por error operativo',
+                'anular_por_error_administrativo': True,
+            },
+            format='json',
+        )
+        self.assertEqual(res_b.status_code, status.HTTP_200_OK, res_b.data)
+        self.assertEqual(res_b.data['resumen_cancelacion_curso']['folios_revocados'], 2)
+        self.assertEqual(res_b.data['resumen_cancelacion_curso']['reversiones_xp_aplicadas'], 1)
+        self.assertEqual(res_b.data['resumen_cancelacion_curso']['notificaciones_anulacion'], 1)
+
+        folio_ter_b.refresh_from_db()
+        folio_inc_b.refresh_from_db()
+        self.assertIsNotNone(folio_ter_b.revocado_at)
+        self.assertIsNotNone(folio_inc_b.revocado_at)
+
+        rev = HistorialXP.objects.get(usuario=al_ter, tipo='reversion', referencia_id=curso_b.id)
+        self.assertEqual(rev.cantidad, -120)
+        self.assertEqual(Notificacion.objects.filter(usuario=al_ter, tipo='anulacion_curso', actividad=curso_b).count(), 1)
+        self.assertEqual(HistorialXP.objects.filter(usuario=al_inc).count(), 0)

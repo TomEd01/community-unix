@@ -10,6 +10,7 @@ from rest_framework.response import Response
 
 from accounts.permissions import EsSuperAdmin
 from accounts.models import Usuario, Instructor, Alumno, Externo, HorarioClase
+from .cursos_schema import CursoSchemaError, validar_y_normalizar_contenido_bloques
 from .catalogos import LUGARES_ITC
 from .models import MacroEvento, Actividad, ActividadResponsable, ActividadExpositor, SolicitudExpositor, Notificacion, InvitacionExpositor, AsistenciaActividad, Folio, InscripcionMacro, AsistenciaCorreccion, HistorialXP
 from .serializers import (
@@ -93,7 +94,10 @@ from .servicios_cierre import (
     HORAS_VENTANA_CIERRE,
     cerrar_asistencia_actividad_si_vencio,
     cerrar_asistencias_vencidas_de_usuario,
+    penalizar_cursos_hijos_inconclusos,
+    procesar_cancelacion_curso,
 )
+from .servicios_recordatorios import generar_recordatorios_pendientes_de_usuario
 
 CONTENEDOR_GENERAL_TITULO = "Actividades Generales UNIX"
 LIMITE_EXPOSITORES = 10
@@ -287,6 +291,29 @@ def validar_pin_obligatorio_para_publicacion(tipo_db, estado_db, pin_valor):
                 status=status.HTTP_400_BAD_REQUEST,
             )
     return None
+
+def validar_contenido_curso_para_publicacion(tipo_db, estado_db, contenido_bloques):
+    """
+    DEC-041 / DEC-046:
+    - En Taller/Foro, fuerza lista vacía (o rechaza si llega contenido no vacío).
+    - En Curso con estado 'publicada' o 'en_curso', exige >= 1 módulo, >= 1 tema y >= 1 bloque obligatorio.
+    Devuelve (contenido_normalizado, error_response).
+    """
+    if (tipo_db or '') != 'Curso':
+        return [], None
+
+    exigir = estado_db in ('publicada', 'en_curso')
+    try:
+        normalizado = validar_y_normalizar_contenido_bloques(
+            contenido_bloques,
+            exigir_publicable=exigir,
+        )
+    except CursoSchemaError as exc:
+        return None, Response(
+            {"error": exc.mensaje, "codigo": exc.codigo},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    return normalizado, None
 
 def serializar_actividad(act, usuario=None, incluir_pin=False, resumen_nivel=None):
     """Serializo la actividad y, si corresponde, incluyo datos del usuario o de la gestión administrativa."""
@@ -1096,6 +1123,13 @@ class SuperAdminMacroEventosView(APIView):
                 if err_pin is not None:
                     transaction.set_rollback(True)
                     return err_pin
+                
+                contenido_sub, err_contenido = validar_contenido_curso_para_publicacion(
+                    tipo_sub, estado_sub, sub.get('contenido_bloques', [])
+                )
+                if err_contenido is not None:
+                    transaction.set_rollback(True)
+                    return err_contenido
 
                 act = Actividad.objects.create(
                     macro_evento=nuevo_evento,
@@ -1117,7 +1151,7 @@ class SuperAdminMacroEventosView(APIView):
                     instructor=instructor_obj,
                     instructor_respaldo=respaldo_obj,
                     puntos_xp=sub.get('puntos_xp', 10),
-                    contenido_bloques=sub.get('contenido_bloques', []),
+                    contenido_bloques=contenido_sub,
                     creado_por=request.user,
                 )
                 sincronizar_responsables_actividad(act, resp_list, request.user)
@@ -1341,9 +1375,15 @@ class SuperAdminMacroEventoDetailView(APIView):
                         solicitudes_rechazadas += rechazar_solicitudes_pendientes_con_notificacion(
                             act_recl, request.user, ahora, "el Evento Padre fue finalizado"
                         )
+                penalizaciones_cursos = 0
                 if ids_cursos_activos:
-                    # Cierra el curso; los registros de alumnos en 'cursando' quedan intactos
+                    # Cierra el curso, conserva los registros históricos y penaliza alumnos inconclusos (DEC-038 / DEC-046)
                     evento.actividades.filter(id__in=ids_cursos_activos).update(estado='finalizada')
+                    cursos_finalizados = [a for a in hijas_afectadas if a.id in ids_cursos_activos]
+                    res_pen_cursos = penalizar_cursos_hijos_inconclusos(
+                        cursos_finalizados, evento, ahora=ahora
+                    )
+                    penalizaciones_cursos = res_pen_cursos["penalizaciones_aplicadas"]
                 if ids_presenciales_activos:
                     # Cierra inscripciones sin tocar fecha_fin, preservando ventana de +24 h
                     evento.actividades.filter(id__in=ids_presenciales_activos).update(estado='finalizada')
@@ -1355,6 +1395,7 @@ class SuperAdminMacroEventoDetailView(APIView):
                     "reclutando_canceladas": len(ids_reclutando),
                     "solicitudes_pendientes_rechazadas": solicitudes_rechazadas,
                     "cursos_finalizados": len(ids_cursos_activos),
+                    "cursos_inconclusos_penalizados": penalizaciones_cursos,
                     "presenciales_finalizados": len(ids_presenciales_activos),
                 }
 
@@ -1509,6 +1550,11 @@ class SuperAdminActividadesView(APIView):
         err_pin = validar_pin_obligatorio_para_publicacion(tipo_db, estado_inicial_act, pin_inicial_act)
         if err_pin is not None:
             return err_pin
+        contenido_inicial_act, err_contenido = validar_contenido_curso_para_publicacion(
+            tipo_db, estado_inicial_act, safe_data.get('contenido_bloques', [])
+        )
+        if err_contenido is not None:
+            return err_contenido
 
         with transaction.atomic():
             nueva_act = Actividad.objects.create(
@@ -1531,7 +1577,7 @@ class SuperAdminActividadesView(APIView):
                 instructor=instructor_obj,
                 instructor_respaldo=respaldo_obj,
                 puntos_xp=safe_data.get('puntos_xp', 10),
-                contenido_bloques=safe_data.get('contenido_bloques', []),
+                contenido_bloques=contenido_inicial_act,
                 creado_por=request.user,
             )
             sincronizar_responsables_actividad(nueva_act, resp_list, request.user)
@@ -1691,6 +1737,12 @@ class SuperAdminActividadDetailView(APIView):
         err_pin = validar_pin_obligatorio_para_publicacion(
             tipo_final, estado_final, actividad.pin_asistencia
         )
+        contenido_validado, err_contenido = validar_contenido_curso_para_publicacion(
+            tipo_final, estado_final, actividad.contenido_bloques
+        )
+        if err_contenido is not None:
+            return err_contenido
+        actividad.contenido_bloques = contenido_validado
         if err_pin is not None:
             return err_pin
 
@@ -1701,6 +1753,7 @@ class SuperAdminActividadDetailView(APIView):
 
         # Agrega la confirmación obligatoria al cancelar un Curso
         motivo_cancelacion = (safe_data.get('motivo_cancelacion') or '').strip()
+        anular_por_error = bool(safe_data.get('anular_por_error_administrativo', False))
         if estado_anterior != 'cancelada' and estado_final == 'cancelada' and tipo_final == 'Curso':
             if not safe_data.get('confirmar_cancelacion_curso', False) or not motivo_cancelacion:
                 return Response(
@@ -1725,11 +1778,20 @@ class SuperAdminActividadDetailView(APIView):
             if estado_anterior != 'finalizada' and actividad.estado == 'finalizada':
                 promover_externos_a_invitado_integracion([actividad])
                 
+            resumen_cancelacion_curso = None
             if estado_anterior != 'cancelada' and actividad.estado == 'cancelada':
-                revocar_folios_actividades(
-                    [actividad.id],
-                    motivo_cancelacion or f"Actividad '{actividad.titulo}' cancelada.",
-                )
+                if actividad.tipo == 'Curso':
+                    resumen_cancelacion_curso = procesar_cancelacion_curso(
+                        actividad,
+                        motivo_cancelacion=motivo_cancelacion,
+                        ejecutado_por=request.user,
+                        anular_por_error_administrativo=anular_por_error,
+                    )
+                else:
+                    revocar_folios_actividades(
+                        [actividad.id],
+                        motivo_cancelacion or f"Actividad '{actividad.titulo}' cancelada.",
+                    )
 
         actividad = Actividad.objects.select_related(
             'macro_evento', 'instructor__usuario', 'instructor_respaldo__usuario'
@@ -1744,6 +1806,8 @@ class SuperAdminActividadDetailView(APIView):
         }
         if auto_rechazadas:
             respuesta["solicitudes_pendientes_auto_rechazadas"] = auto_rechazadas
+        if resumen_cancelacion_curso is not None:
+            respuesta["resumen_cancelacion_curso"] = resumen_cancelacion_curso
 
         return Response(respuesta, status=status.HTTP_200_OK)
 
@@ -1774,6 +1838,7 @@ class SuperAdminActividadDetailView(APIView):
 
         payload_del = request.data if isinstance(request.data, dict) else {}
         motivo_cancelacion = str(payload_del.get('motivo_cancelacion') or '').strip()
+        anular_por_error = bool(payload_del.get('anular_por_error_administrativo', False))
         if actividad.tipo == 'Curso':
             confirmado = bool(payload_del.get('confirmar_cancelacion_curso', False))
             if not confirmado or not motivo_cancelacion:
@@ -1785,22 +1850,33 @@ class SuperAdminActividadDetailView(APIView):
                     status=status.HTTP_409_CONFLICT,
                 )
 
-        actividad.estado = 'cancelada'
-        actividad.save(update_fields=['estado'])
-        caducar_invitaciones_activas_de_actividades([actividad.id])
-        revocar_folios_actividades(
-            [actividad.id],
-            motivo_cancelacion or f"Actividad '{actividad.titulo}' cancelada.",
-        )
+        resumen_cancelacion_curso = None
+        with transaction.atomic():
+            actividad.estado = 'cancelada'
+            actividad.save(update_fields=['estado'])
+            caducar_invitaciones_activas_de_actividades([actividad.id])
+            if actividad.tipo == 'Curso':
+                resumen_cancelacion_curso = procesar_cancelacion_curso(
+                    actividad,
+                    motivo_cancelacion=motivo_cancelacion,
+                    ejecutado_por=request.user,
+                    anular_por_error_administrativo=anular_por_error,
+                )
+            else:
+                revocar_folios_actividades(
+                    [actividad.id],
+                    motivo_cancelacion or f"Actividad '{actividad.titulo}' cancelada.",
+                )
 
-        return Response(
-            {
-                "mensaje": f"La actividad '{actividad.titulo}' fue marcada como cancelada conservando su historial.",
-                "actividad_id": str(actividad.id),
-                "estado": estado_actividad_para_frontend(actividad.estado),
-            },
-            status=status.HTTP_200_OK
-        )
+        respuesta = {
+            "mensaje": f"La actividad '{actividad.titulo}' fue marcada como cancelada conservando su historial.",
+            "actividad_id": str(actividad.id),
+            "estado": estado_actividad_para_frontend(actividad.estado),
+        }
+        if resumen_cancelacion_curso is not None:
+            respuesta["resumen_cancelacion_curso"] = resumen_cancelacion_curso
+
+        return Response(respuesta, status=status.HTTP_200_OK)
 
 # Catálogo público y visibilidad por rol / estado
 class CatalogoMacroEventosView(APIView):
@@ -3506,6 +3582,7 @@ class MisInscripcionesView(APIView):
         incluir_canceladas = (request.query_params.get('incluir_canceladas') or '').strip().lower() == 'true'
         ahora = timezone.now()
 
+        generar_recordatorios_pendientes_de_usuario(user, ahora=ahora)
         eventos_qs = InscripcionMacro.objects.filter(usuario=user).select_related('macro_evento').order_by('-inscrito_at')
         actividades_qs = (
             AsistenciaActividad.objects.filter(usuario=user)
@@ -4352,6 +4429,7 @@ class MisNotificacionesView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        generar_recordatorios_pendientes_de_usuario(request.user)
         solo_no_leidas = (request.query_params.get('solo_no_leidas') or '').strip().lower() == 'true'
         base_qs = Notificacion.objects.filter(usuario=request.user)
         no_leidas_count = base_qs.filter(leida=False).count()
