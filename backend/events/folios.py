@@ -173,19 +173,22 @@ def obtener_o_crear_folio_cinco_exposiciones(usuario, emitido_por=None):
 
     raise RuntimeError("No fue posible generar un código de folio único de cinco exposiciones.")
 
-def revocar_folios_actividades(actividad_ids, motivo, ahora=None):
+def revocar_folios_actividades(actividad_ids, motivo, ahora=None, excluir_usuario_ids=None):
     """
-    FR-134: Revoca sin borrar todos los folios activos de una o más actividades canceladas.
-    Cumple folios_revocacion_consistente (revocado_at y motivo_revocacion siempre pareados).
+    FR-134 / DEC-044: Revoca sin borrar los folios activos de una o más actividades canceladas.
+    Permite excluir usuarios (ej. alumnos en 'terminado' al cancelar un Curso sin anulación administrativa).
     """
     if not actividad_ids:
         return 0
     motivo_limpio = (motivo or "Actividad cancelada administrativamente.").strip()[:240]
     marca = ahora or timezone.now()
-    return Folio.objects.filter(
+    qs = Folio.objects.filter(
         actividad_id__in=actividad_ids,
         revocado_at__isnull=True,
-    ).update(
+    )
+    if excluir_usuario_ids:
+        qs = qs.exclude(usuario_id__in=excluir_usuario_ids)
+    return qs.update(
         revocado_at=marca,
         motivo_revocacion=motivo_limpio,
     )
