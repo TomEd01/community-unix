@@ -3184,3 +3184,182 @@ class BE10ACursosSchemaYValidacionTests(APITestCase):
         r_pub_fail = self.client.patch(f'/api/superadmin/actividades/{cid}/', {'estado': 'publicado'}, format='json')
         self.assertEqual(r_pub_fail.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(r_pub_fail.data['codigo'], 'curso_sin_contenido_publicable')
+
+    def test_finalizar_evento_padre_penaliza_alumnos_en_curso_hijo_inconcluso_e_idempotencia(self):
+        ahora = timezone.now()
+        ev = MacroEvento.objects.create(
+            titulo='Semana Cursos Hijos',
+            estado='publicado',
+            fecha_inicio=ahora - timedelta(days=5),
+            fecha_fin=ahora - timedelta(hours=1),
+            creado_por=self.admin,
+        )
+        curso_hijo = Actividad.objects.create(
+            macro_evento=ev,
+            titulo='Curso Bash Hijo',
+            tipo='Curso',
+            estado='publicada',
+            puntos_xp=80,
+            instructor=self.inst,
+            instructor_respaldo=self.inst,
+            creado_por=self.admin,
+            contenido_bloques=self._contenido_completo_7_bloques(),
+        )
+
+        # Perfiles de prueba
+        al_por_asistir = Usuario.objects.create_user(email='pa.be10a@cancun.tecnm.mx', nombre_completo='Al Por Asistir')
+        al_por_asistir.rol = 'Alumno'; al_por_asistir.save()
+        Alumno.objects.create(usuario=al_por_asistir, numero_control='21531011', procedencia='ITC')
+
+        al_cursando = Usuario.objects.create_user(email='cur.be10a@cancun.tecnm.mx', nombre_completo='Al Cursando')
+        al_cursando.rol = 'Alumno'; al_cursando.save()
+        Alumno.objects.create(usuario=al_cursando, numero_control='21531012', procedencia='ITC')
+
+        al_terminado = Usuario.objects.create_user(email='ter.be10a@cancun.tecnm.mx', nombre_completo='Al Terminado')
+        al_terminado.rol = 'Alumno'; al_terminado.save()
+        Alumno.objects.create(usuario=al_terminado, numero_control='21531013', procedencia='ITC')
+
+        al_cancelada = Usuario.objects.create_user(email='can.be10a@cancun.tecnm.mx', nombre_completo='Al Cancelada')
+        al_cancelada.rol = 'Alumno'; al_cancelada.save()
+        Alumno.objects.create(usuario=al_cancelada, numero_control='21531014', procedencia='ITC')
+
+        profe_cur = Usuario.objects.create_user(email='prof.be10a@cancun.tecnm.mx', nombre_completo='Profe Cursando')
+        profe_cur.rol = 'Instructor'; profe_cur.save()
+        Instructor.objects.create(
+            usuario=profe_cur, numero_control='INS-10P', procedencia='ITC',
+            departamento='Sistemas', especialidad='Linux', grado_academico='Maestría',
+        )
+
+        ext_cur = Usuario.objects.create_user(email='ext.be10a@empresa.com', nombre_completo='Externo Cursando')
+        ext_cur.rol = 'Externo'; ext_cur.save()
+        Externo.objects.create(
+            usuario=ext_cur, tipo_experiencia='Trabajo en el sector',
+            organizacion='Tech', estado_integracion='integrado',
+        )
+
+        AsistenciaActividad.objects.create(usuario=al_por_asistir, actividad=curso_hijo, estado='por_asistir')
+        AsistenciaActividad.objects.create(usuario=al_cursando, actividad=curso_hijo, estado='cursando')
+        AsistenciaActividad.objects.create(usuario=al_terminado, actividad=curso_hijo, estado='terminado')
+        AsistenciaActividad.objects.create(usuario=al_cancelada, actividad=curso_hijo, estado='cancelada', cancelada_at=ahora)
+        AsistenciaActividad.objects.create(usuario=profe_cur, actividad=curso_hijo, estado='cursando')
+        AsistenciaActividad.objects.create(usuario=ext_cur, actividad=curso_hijo, estado='cursando')
+
+        self.autenticar(self.admin)
+        res = self.client.patch(
+            f'/api/superadmin/macro-eventos/{ev.id}/',
+            {'estado': 'finalizado', 'confirmar_cierre_activas': True},
+            format='json',
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
+        self.assertEqual(res.data['resumen_cierre']['cursos_finalizados'], 1)
+        self.assertEqual(res.data['resumen_cierre']['cursos_inconclusos_penalizados'], 2)
+
+        curso_hijo.refresh_from_db()
+        self.assertEqual(curso_hijo.estado, 'finalizada')
+        # Se conservan intactas las 6 filas históricas en asistencias_actividad
+        self.assertEqual(AsistenciaActividad.objects.filter(actividad=curso_hijo).count(), 6)
+
+        # Penalización -195 XP + notificación solo a al_por_asistir y al_cursando
+        for usr in (al_por_asistir, al_cursando):
+            pen = HistorialXP.objects.filter(usuario=usr, tipo='penalizacion_curso_incompleto')
+            self.assertEqual(pen.count(), 1)
+            self.assertEqual(pen.first().cantidad, -195)
+            self.assertEqual(pen.first().referencia_id, curso_hijo.id)
+            self.assertEqual(Notificacion.objects.filter(usuario=usr, tipo='penalizacion', actividad=curso_hijo).count(), 1)
+
+        # Cero penalización a terminado, cancelada, Instructor y Externo
+        for usr in (al_terminado, al_cancelada, profe_cur, ext_cur):
+            self.assertEqual(HistorialXP.objects.filter(usuario=usr).count(), 0)
+            self.assertEqual(Notificacion.objects.filter(usuario=usr, tipo='penalizacion').count(), 0)
+
+        # Re-invocar el servicio de cierre es estrictamente idempotente (0 duplicados)
+        from .servicios_cierre import penalizar_cursos_hijos_inconclusos
+        res_dup = penalizar_cursos_hijos_inconclusos([curso_hijo], ev)
+        self.assertEqual(res_dup['penalizaciones_aplicadas'], 0)
+        self.assertEqual(res_dup['notificaciones_enviadas'], 0)
+
+    def test_cancelacion_excepcional_curso_preserva_terminados_y_soporta_anulacion_administrativa(self):
+        ev = MacroEvento.objects.create(titulo='Ev Cancel Curso', estado='publicado', creado_por=self.admin)
+
+        al_ter = Usuario.objects.create_user(email='terc.be10a@cancun.tecnm.mx', nombre_completo='Alumno Terminado')
+        al_ter.rol = 'Alumno'; al_ter.save()
+        Alumno.objects.create(usuario=al_ter, numero_control='21531021', procedencia='ITC')
+
+        al_inc = Usuario.objects.create_user(email='incc.be10a@cancun.tecnm.mx', nombre_completo='Alumno Cursando')
+        al_inc.rol = 'Alumno'; al_inc.save()
+        Alumno.objects.create(usuario=al_inc, numero_control='21531022', procedencia='ITC')
+
+        # Caso A: Cancelación normal de curso -> 0 penalización, revoca inconcluso, preserva folio y XP de terminado
+        curso_a = Actividad.objects.create(
+            macro_evento=ev, titulo='Curso Cancelacion Normal', tipo='Curso', estado='publicada',
+            puntos_xp=100, instructor=self.inst, instructor_respaldo=self.inst, creado_por=self.admin,
+            contenido_bloques=self._contenido_completo_7_bloques(),
+        )
+        AsistenciaActividad.objects.create(usuario=al_ter, actividad=curso_a, estado='terminado')
+        AsistenciaActividad.objects.create(usuario=al_inc, actividad=curso_a, estado='cursando')
+        folio_ter_a, _ = obtener_o_crear_folio_actividad(al_ter, curso_a)
+        folio_inc_a, _ = obtener_o_crear_folio_actividad(al_inc, curso_a)
+        HistorialXP.objects.create(
+            usuario=al_ter, cantidad=100, tipo='curso_completado',
+            referencia_tipo='actividad', referencia_id=curso_a.id,
+            clave_idempotencia=f'test-cc-{curso_a.id}-{al_ter.id}', descripcion='Curso completado',
+        )
+
+        self.autenticar(self.admin)
+        res_a = self.client.delete(
+            f'/api/superadmin/actividades/{curso_a.id}/',
+            {'confirmar_cancelacion_curso': True, 'motivo_cancelacion': 'Cambio de plan de estudios'},
+            format='json',
+        )
+        self.assertEqual(res_a.status_code, status.HTTP_200_OK, res_a.data)
+        self.assertEqual(res_a.data['resumen_cancelacion_curso']['terminados_preservados'], 1)
+        self.assertEqual(res_a.data['resumen_cancelacion_curso']['folios_revocados'], 1)
+
+        folio_ter_a.refresh_from_db()
+        folio_inc_a.refresh_from_db()
+        self.assertIsNone(folio_ter_a.revocado_at)
+        self.assertIsNotNone(folio_inc_a.revocado_at)
+        # Cero penalización -195 XP al alumno en cursando, y el alumno terminado conserva sus +100 XP
+        self.assertEqual(HistorialXP.objects.filter(usuario=al_inc).count(), 0)
+        self.assertEqual(HistorialXP.objects.filter(usuario=al_ter, tipo='reversion').count(), 0)
+
+        # Caso B: Cancelación con anular_por_error_administrativo=True -> revoca también terminado, revierte XP y notifica
+        curso_b = Actividad.objects.create(
+            macro_evento=ev, titulo='Curso Anulacion Error', tipo='Curso', estado='publicada',
+            puntos_xp=120, instructor=self.inst, instructor_respaldo=self.inst, creado_por=self.admin,
+            contenido_bloques=self._contenido_completo_7_bloques(),
+        )
+        AsistenciaActividad.objects.create(usuario=al_ter, actividad=curso_b, estado='terminado')
+        AsistenciaActividad.objects.create(usuario=al_inc, actividad=curso_b, estado='cursando')
+        folio_ter_b, _ = obtener_o_crear_folio_actividad(al_ter, curso_b)
+        folio_inc_b, _ = obtener_o_crear_folio_actividad(al_inc, curso_b)
+        HistorialXP.objects.create(
+            usuario=al_ter, cantidad=120, tipo='curso_completado',
+            referencia_tipo='actividad', referencia_id=curso_b.id,
+            clave_idempotencia=f'test-cc-{curso_b.id}-{al_ter.id}', descripcion='Curso completado B',
+        )
+
+        res_b = self.client.patch(
+            f'/api/superadmin/actividades/{curso_b.id}/',
+            {
+                'estado': 'cancelado',
+                'confirmar_cancelacion_curso': True,
+                'motivo_cancelacion': 'Curso duplicado por error operativo',
+                'anular_por_error_administrativo': True,
+            },
+            format='json',
+        )
+        self.assertEqual(res_b.status_code, status.HTTP_200_OK, res_b.data)
+        self.assertEqual(res_b.data['resumen_cancelacion_curso']['folios_revocados'], 2)
+        self.assertEqual(res_b.data['resumen_cancelacion_curso']['reversiones_xp_aplicadas'], 1)
+        self.assertEqual(res_b.data['resumen_cancelacion_curso']['notificaciones_anulacion'], 1)
+
+        folio_ter_b.refresh_from_db()
+        folio_inc_b.refresh_from_db()
+        self.assertIsNotNone(folio_ter_b.revocado_at)
+        self.assertIsNotNone(folio_inc_b.revocado_at)
+
+        rev = HistorialXP.objects.get(usuario=al_ter, tipo='reversion', referencia_id=curso_b.id)
+        self.assertEqual(rev.cantidad, -120)
+        self.assertEqual(Notificacion.objects.filter(usuario=al_ter, tipo='anulacion_curso', actividad=curso_b).count(), 1)
+        self.assertEqual(HistorialXP.objects.filter(usuario=al_inc).count(), 0)
